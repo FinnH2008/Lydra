@@ -421,7 +421,7 @@ export interface LiveLookupResult {
   recoverableError: string | null;
 }
 
-const MB_CACHE_PREFIX = 'tonarchiv:mb:v1:';
+const MB_CACHE_PREFIX = 'lydra:mb:v1:';
 
 export async function runLiveLookupForTrack(
   track: AudioTrack,

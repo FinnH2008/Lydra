@@ -38,7 +38,7 @@ export function TopBar({
 
         <div className="flex items-center gap-2 text-sm min-w-0">
           <span className="hidden sm:inline text-slate-500 font-medium whitespace-nowrap shrink-0">
-            TonArchiv
+            Lydra
           </span>
           <span className="hidden sm:inline text-slate-700" aria-hidden="true">
             /

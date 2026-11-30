@@ -678,7 +678,7 @@ export function LibraryView({
                 <div className="flex items-center gap-2.5 text-slate-100">
                   <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
                   <h2 className="font-display text-lg font-semibold">
-                    TonArchiv ist bereit
+                    Lydra ist bereit
                   </h2>
                 </div>
                 <p className="text-sm text-slate-400 leading-relaxed max-w-2xl">
@@ -762,7 +762,7 @@ export function LibraryView({
                   </h2>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Wähle deinen Musikordner oder einzelne Dateien aus. TonArchiv liest Codec,
+                  Wähle deinen Musikordner oder einzelne Dateien aus. Lydra liest Codec,
                   Bitrate, Tags, Cover und Begleitdateien direkt lokal ein — rein lesend, ohne
                   Upload.
                 </p>

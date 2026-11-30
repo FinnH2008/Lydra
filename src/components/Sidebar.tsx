@@ -89,7 +89,7 @@ export function Sidebar({
             <Disc3 className="h-4 w-4 text-sky-400" />
           </div>
           <span className="font-display text-[17px] font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0">
-            TonArchiv
+            Lydra
           </span>
         </div>
         <button

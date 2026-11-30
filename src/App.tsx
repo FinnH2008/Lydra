@@ -107,7 +107,9 @@ export default function App() {
   const [artistOverrides, setArtistOverrides] = useState<ArtistResolutionOverrides>(() => {
     if (typeof window === 'undefined') return { decisions: {}, renamedCanonical: {} };
     try {
-      const raw = window.localStorage.getItem('tonarchiv:artistOverrides');
+      const raw =
+        window.localStorage.getItem('lydra:artistOverrides') ??
+        window.localStorage.getItem('tonarchiv:artistOverrides');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -128,7 +130,9 @@ export default function App() {
   const [duplicateOverrides, setDuplicateOverrides] = useState<DuplicateOverrides>(() => {
     if (typeof window === 'undefined') return { decisions: {}, selectedOriginals: {} };
     try {
-      const raw = window.localStorage.getItem('tonarchiv:duplicateOverrides');
+      const raw =
+        window.localStorage.getItem('lydra:duplicateOverrides') ??
+        window.localStorage.getItem('tonarchiv:duplicateOverrides');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -149,7 +153,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('tonarchiv:artistOverrides', JSON.stringify(artistOverrides));
+      window.localStorage.setItem('lydra:artistOverrides', JSON.stringify(artistOverrides));
     } catch {
       // ignore quota errors
     }
@@ -157,7 +161,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('tonarchiv:duplicateOverrides', JSON.stringify(duplicateOverrides));
+      window.localStorage.setItem('lydra:duplicateOverrides', JSON.stringify(duplicateOverrides));
     } catch {
       // ignore quota errors
     }
@@ -226,7 +230,7 @@ export default function App() {
           setMusicDirExists(null);
           if (!silent) {
             showToast(
-              'Kein TonArchiv FastAPI-Backend erreichbar. Nutze den lokalen Ordner-Scan oder starte den Docker-Container.'
+              'Kein Lydra FastAPI-Backend erreichbar. Nutze den lokalen Ordner-Scan oder starte den Docker-Container.'
             );
           }
           return;
@@ -236,7 +240,7 @@ export default function App() {
         setMusicDirExists(health.music_dir_exists ?? null);
         if (targetUrl.trim() && typeof window !== 'undefined') {
           try {
-            window.localStorage.setItem('tonarchiv:backendUrl', targetUrl.trim());
+            window.localStorage.setItem('lydra:backendUrl', targetUrl.trim());
           } catch {
             // Ignore storage quota errors
           }
@@ -285,7 +289,7 @@ export default function App() {
         }
 
         if (!silent) {
-          showToast(`Mit TonArchiv FastAPI-Backend (${health.music_dir}) verbunden.`);
+          showToast(`Mit Lydra FastAPI-Backend (${health.music_dir}) verbunden.`);
         }
       } finally {
         inFlightStateSyncRef.current = false;
@@ -301,7 +305,10 @@ export default function App() {
 
   useEffect(() => {
     const savedBackendUrl =
-      typeof window !== 'undefined' ? window.localStorage.getItem('tonarchiv:backendUrl') : null;
+      typeof window !== 'undefined'
+        ? (window.localStorage.getItem('lydra:backendUrl') ??
+          window.localStorage.getItem('tonarchiv:backendUrl'))
+        : null;
     if (savedBackendUrl) {
       setBackendUrl(savedBackendUrl);
       void checkAndLoadBackend(savedBackendUrl, true);
@@ -863,7 +870,7 @@ export default function App() {
     }
 
     if (!backendConnected) {
-      showToast('Schreibzugriff erfordert das verbundene TonArchiv FastAPI Docker-Backend.');
+      showToast('Schreibzugriff erfordert das verbundene Lydra FastAPI Docker-Backend.');
       return;
     }
 
@@ -1344,6 +1351,7 @@ export default function App() {
                 onRetagWithAudioId={(opts) => void handleRetagWithAudioId(opts)}
                 onSetClusterDecision={handleSetClusterDecision}
                 onResolveAllFuzzy={handleResolveAllFuzzy}
+                onSelectDuplicateOriginal={handleSelectDuplicateOriginal}
                 onSetDuplicateDecision={handleSetDuplicateDecision}
                 onConfirmAllDuplicateRecommendations={handleConfirmAllDuplicateRecommendations}
                 onKeepAllDuplicates={handleKeepAllDuplicates}

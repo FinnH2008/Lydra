@@ -9,7 +9,7 @@ interface DockerExportViewProps {
 }
 
 export function DockerExportView({ config }: DockerExportViewProps) {
-  const [repoSlug, setRepoSlug] = useState<string>('FinnH2008/AudioMatchandSort');
+  const [repoSlug, setRepoSlug] = useState<string>('FinnH2008/Lydra');
   const imageRef = useMemo(() => {
     const cleaned = repoSlug
       .trim()
@@ -18,7 +18,7 @@ export function DockerExportView({ config }: DockerExportViewProps) {
       .replace(/\.git$/i, '')
       .replace(/^\/+|\/+$/g, '')
       .toLowerCase();
-    if (!cleaned) return 'ghcr.io/finnh2008/audiomatchandsort:latest';
+    if (!cleaned) return 'ghcr.io/finnh2008/lydra:latest';
     return cleaned.includes(':') ? `ghcr.io/${cleaned}` : `ghcr.io/${cleaned}:latest`;
   }, [repoSlug]);
 
@@ -50,7 +50,7 @@ export function DockerExportView({ config }: DockerExportViewProps) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'tonarchiv-docker-bundle.zip';
+      a.download = 'lydra-docker-bundle.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -97,7 +97,7 @@ export function DockerExportView({ config }: DockerExportViewProps) {
               type="text"
               value={repoSlug}
               onChange={(e) => setRepoSlug(e.target.value)}
-              placeholder="benutzername/tonarchiv"
+              placeholder="benutzername/lydra"
               className="w-full min-h-[44px] px-3 py-2 rounded-md bg-[#0B0E14] border border-[#1F2737] font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
             />
           </label>

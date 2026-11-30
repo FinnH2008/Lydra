@@ -64,7 +64,7 @@ export function BackupConfirmModal({
 
         <div className="px-6 py-5 space-y-4 text-sm text-slate-300 leading-relaxed">
           <p>
-            Ab <strong className="text-slate-100">Modus 2 (Taggen)</strong> schreibt TonArchiv
+            Ab <strong className="text-slate-100">Modus 2 (Taggen)</strong> schreibt Lydra
             erstmals direkt in die Audiodateien unter{' '}
             <span className="font-mono text-slate-100">{hostMusicDir}</span>.
           </p>

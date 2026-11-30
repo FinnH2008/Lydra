@@ -50,7 +50,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[TonArchiv UI Error]', error, info.componentStack);
+    console.error('[Lydra UI Error]', error, info.componentStack);
   }
 
   render() {

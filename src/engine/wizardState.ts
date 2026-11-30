@@ -22,7 +22,7 @@ export const WIZARD_STEPS: readonly WizardStepMeta[] = [
     numberLabel: '01',
     shortLabel: 'Ordner',
     title: 'Musikordner einbinden',
-    subtitle: 'Wähle deinen lokalen Ordner oder verbinde das TonArchiv Docker-Backend.',
+    subtitle: 'Wähle deinen lokalen Ordner oder verbinde das Lydra Docker-Backend.',
   },
   {
     id: 'analyze',

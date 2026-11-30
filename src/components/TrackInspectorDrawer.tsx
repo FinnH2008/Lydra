@@ -373,7 +373,7 @@ export function TrackInspectorDrawer({
                     Spektral-Cutoff-Warnung (Heuristik · {track.spectralCutoffKhz} kHz)
                   </div>
                   <p className="text-xs text-slate-300">
-                    Verdacht auf hochskalierten Transcode. TonArchiv markiert diese Datei
+                    Verdacht auf hochskalierten Transcode. Lydra markiert diese Datei
                     ausschließlich als Warnung und sortiert sie niemals automatisch aus Lossless um.
                   </p>
                 </div>

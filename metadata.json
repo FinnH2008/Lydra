@@ -1,5 +1,5 @@
 {
-  "name": "TonArchiv",
+  "name": "Lydra",
   "description": "Self-hosted Docker Audio-Tagger, Album-Release-Matcher, Künstler-Deduplizierer und Metadaten-Dashboard für Homeserver-Musikbibliotheken.",
   "requestFramePermissions": [],
   "majorCapabilities": []

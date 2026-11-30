@@ -379,7 +379,7 @@ export function RulesAndFoldersView({
               <p className="text-slate-300">Noch keine Audiodateien geladen.</p>
               <p>
                 Lies unter „Bibliothek“ deinen lokalen Musikordner ein oder verbinde das
-                TonArchiv Docker-Backend, um die realen Zielpfade zu sehen.
+                Lydra Docker-Backend, um die realen Zielpfade zu sehen.
               </p>
             </div>
           ) : (

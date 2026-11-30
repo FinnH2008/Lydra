@@ -1,13 +1,13 @@
-# TonArchiv
+# Lydra
 
 **Self-Hosted Audio-Tagger, Musik-ID-Scanner & Sortierer für deine Homeserver-Musikbibliothek.**
 
-[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/FinnH2008/AudioMatchandSort/pkgs/container/audiomatchandsort)
+[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/FinnH2008/Lydra/pkgs/container/lydra)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20Mutagen%20%2B%20FFprobe-009688?style=flat-square&logo=fastapi&logoColor=white)](#architektur--tech-stack)
 [![Frontend](https://img.shields.io/badge/Dashboard-React%20%2B%20Tailwind%20CSS-38BDF8?style=flat-square&logo=react&logoColor=white)](#highlights)
 [![Port](https://img.shields.io/badge/Port-7070-0F172A?style=flat-square)](#schnellstart-docker-compose--portainer)
 
-TonArchiv bringt Ordnung in gewachsene Musiksammlungen (FLAC, ALAC, WAV, AIFF, MP3, AAC, OGG, Opus) — komplett selbst gehostet in einem **einzigen Docker-Container** mit modernem Web-Dashboard für Desktop und Smartphone. Statt blind Dateien umzubenennen oder zu löschen, arbeitet TonArchiv in **drei klar getrennten Sicherheitsstufen** mit echter Audio-Wellenform-Erkennung, Backup-Gate und atomarem Rollback-Journal.
+Lydra bringt Ordnung in gewachsene Musiksammlungen (FLAC, ALAC, WAV, AIFF, MP3, AAC, OGG, Opus) — komplett selbst gehostet in einem **einzigen Docker-Container** mit geführtem **Compact-Assistenten** und **Advanced-Studio-Dashboard** für Desktop und Smartphone. Statt blind Dateien umzubenennen oder zu löschen, arbeitet Lydra in **drei klar getrennten Sicherheitsstufen** mit echter Audio-Wellenform-Erkennung, Backup-Gate und atomarem Rollback-Journal.
 
 ---
 
@@ -50,7 +50,7 @@ Alle Dateien bleiben innerhalb **eines einzigen gemounteten Musikordners** (`/mu
     └── Lossy/             # Unsichere / unbekannte Lossy-Tracks
 ```
 
-> **Geschützte Inhalte:** Videodateien, `Config`-Ordner sowie Alt-Ordner mit echten Restdateien (z. B. `.pdf`-Booklets) werden niemals automatisch gelöscht. Beim Aufräumen zeigt TonArchiv genau an, welche Dateiart einen Ordner schützt.
+> **Geschützte Inhalte:** Videodateien, `Config`-Ordner sowie Alt-Ordner mit echten Restdateien (z. B. `.pdf`-Booklets) werden niemals automatisch gelöscht. Beim Aufräumen zeigt Lydra genau an, welche Dateiart einen Ordner schützt.
 
 ---
 
@@ -62,10 +62,10 @@ Das fertige Multi-Arch-Image (`amd64` + `arm64`) wird automatisch über GitHub A
 
 ```yaml
 services:
-  tonarchiv:
-    image: ghcr.io/finnh2008/audiomatchandsort:latest
+  lydra:
+    image: ghcr.io/finnh2008/lydra:latest
     pull_policy: always
-    container_name: tonarchiv
+    container_name: lydra
     restart: unless-stopped
     ports:
       - "7070:7070"
@@ -81,10 +81,10 @@ services:
     volumes:
       # Wichtig: genau ein Mount fuer atomares Verschieben im selben Dateisystem
       - /pfad/zu/deiner/musik:/music
-      - tonarchiv_config:/config
+      - lydra_config:/config
 
 volumes:
-  tonarchiv_config:
+  lydra_config:
 ```
 
 ### 2. Starten & Öffnen
@@ -123,7 +123,7 @@ Alle Kernfunktionen (**ShazamIO Musik-ID**, **MusicBrainz**, **Cover Art Archive
 | Variable | Standard | Beschreibung |
 | :--- | :--- | :--- |
 | `HOST_MUSIC_DIR` | `/srv/Music Full Quality` | Pfad zur Musikbibliothek auf dem Host (genau ein Mount nach `/music`) |
-| `TONARCHIV_PORT` | `7070` | Externer Port für das Web-Dashboard |
+| `LYDRA_PORT` | `7070` | Externer Port für das Web-Dashboard |
 | `PUID` / `PGID` | `1000` / `1000` | Benutzer- und Gruppen-ID für NAS-/SMB-Dateirechte (`id -u` / `id -g`) |
 | `AUTO_ANALYZE_ON_START` | `false` | `false` = sofort startklar; `true` = startet Modus 1 automatisch beim Container-Start |
 | `ENABLE_SHAZAMIO` | `true` | Aktiviert die Wellenform-Erkennung per ShazamIO (ohne API-Key) |
@@ -157,7 +157,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 # Frontend-Entwicklung, Typprüfung & Unit-Tests
 npm install
-npx tsx --test src/engine/tonarchiv.test.ts
+npx tsx --test src/engine/lydra.test.ts src/engine/wizardState.test.ts
 npm run lint
 npm run build
 ```

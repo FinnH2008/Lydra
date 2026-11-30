@@ -54,7 +54,7 @@ export function ViewSelectorScreen({
             <Disc3 className="h-5 w-5 text-sky-400" />
           </div>
           <span className="font-display text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
-            TonArchiv
+            Lydra
           </span>
         </motion.div>
 

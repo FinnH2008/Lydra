@@ -9,21 +9,21 @@ export interface GeneratedDockerFile {
 
 export function generateDockerBundle(
   config: PipelineConfig,
-  imageRef = 'ghcr.io/finnh2008/audiomatchandsort:latest'
+  imageRef = 'ghcr.io/finnh2008/lydra:latest'
 ): GeneratedDockerFile[] {
   const djLayoutEnv = config.djRemixLayout === 'root_folder' ? 'root_folder' : 'split_by_quality';
   const normalizedImage =
-    imageRef.trim().toLowerCase() || 'ghcr.io/finnh2008/audiomatchandsort:latest';
+    imageRef.trim().toLowerCase() || 'ghcr.io/finnh2008/lydra:latest';
 
   const dockerCompose = `services:
-  tonarchiv:
+  lydra:
     # Vorgebautes Multi-Arch Image (AMD64 + ARM64) direkt pullen — kein lokaler Build / npm install noetig.
-    image: "\${TONARCHIV_IMAGE:-${normalizedImage}}"
+    image: "\${LYDRA_IMAGE:-${normalizedImage}}"
     pull_policy: always
-    container_name: tonarchiv
+    container_name: lydra
     restart: unless-stopped
     ports:
-      - "\${TONARCHIV_PORT:-7070}:7070"
+      - "\${LYDRA_PORT:-7070}:7070"
     environment:
       PUID: "\${PUID:-${config.puid}}"
       PGID: "\${PGID:-${config.pgid}}"
@@ -56,16 +56,16 @@ export function generateDockerBundle(
       # WICHTIG: Genau ein einzelner Mount fuer atomares Verschieben im selben Dateisystem
       - "\${HOST_MUSIC_DIR:-${config.hostMusicDir}}:/music"
       # Benanntes Docker-Volume: funktioniert direkt in Portainer Web Editor ohne ./config-Pfad
-      - "tonarchiv_config:/config"
+      - "lydra_config:/config"
 
 volumes:
-  tonarchiv_config:
+  lydra_config:
 `;
 
   const dockerComposeBuild = `# Optionales Override fuer lokalen Build statt GHCR-Pull:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 services:
-  tonarchiv:
+  lydra:
     build:
       context: .
       dockerfile: Dockerfile
@@ -74,7 +74,7 @@ services:
     pull_policy: build
 `;
 
-  const ghcrWorkflow = `name: Build & Publish TonArchiv Docker Image
+  const ghcrWorkflow = `name: Build & Publish Lydra Docker Image
 
 on:
   push:
@@ -137,7 +137,7 @@ ARG INSTALL_ESSENTIA=${config.enableEssentia ? 'true' : 'false'}
 ENV DEBIAN_FRONTEND=noninteractive \\
     PYTHONDONTWRITEBYTECODE=1 \\
     PYTHONUNBUFFERED=1 \\
-    TONARCHIV_PORT=7070
+    LYDRA_PORT=7070
 
 RUN apt-get update && apt-get install -y --no-install-recommends \\
     ffmpeg \\
@@ -154,9 +154,9 @@ COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \\
     && pip install --no-cache-dir -r /app/requirements.txt
 
-# Essentia ist optional: Scheitert der Wheel-Install (z. B. ARM64), laeuft TonArchiv ohne Key/BPM/Spektral-Check weiter
+# Essentia ist optional: Scheitert der Wheel-Install (z. B. ARM64), laeuft Lydra ohne Key/BPM/Spektral-Check weiter
 RUN if [ "$INSTALL_ESSENTIA" = "true" ]; then \\
-      pip install --no-cache-dir essentia || echo "[TonArchiv] Essentia nicht verfuegbar — Key/BPM/Spektral-Check deaktiviert"; \\
+      pip install --no-cache-dir essentia || echo "[Lydra] Essentia nicht verfuegbar — Key/BPM/Spektral-Check deaktiviert"; \\
     fi
 
 COPY backend/app.py /app/app.py
@@ -181,16 +181,16 @@ Pillow>=10.4.0
 `;
 
   const envExample = `# =============================================================================
-# TonArchiv — Homeserver Docker Konfiguration (.env)
+# Lydra — Homeserver Docker Konfiguration (.env)
 # Kopiere diese Datei nach .env und trage optionale API-Keys ein.
 # Fehlende API-Keys deaktivieren nur die jeweilige Stufe (kein Absturz).
 # =============================================================================
 
 # Vorgebautes GHCR-Image (wird automatisch durch GitHub Actions erstellt)
-TONARCHIV_IMAGE=${normalizedImage}
+LYDRA_IMAGE=${normalizedImage}
 
 # Server-Port auf dem Homeserver
-TONARCHIV_PORT=7070
+LYDRA_PORT=7070
 
 # Read-Only Analyse beim Container-Start automatisch starten (false = Web-UI startet sofort)
 AUTO_ANALYZE_ON_START=false
@@ -247,7 +247,7 @@ CLEANUP_EMPTY_DIRS=${config.cleanupEmptyDirs ? 'true' : 'false'}
 `;
 
   const appPy = `"""
-TonArchiv — Single-Container FastAPI Service & Audio-Pipeline
+Lydra — Single-Container FastAPI Service & Audio-Pipeline
 Serviert das statische React-Dashboard sowie alle /api/* Endpunkte ohne Node-Zwischenschicht.
 Features:
 - 3 sequenzielle Betriebsmodi: Modus 1 (Read-Only Analyse) -> Modus 2 (Taggen + Backup-Gate) -> Modus 3 (Verschieben) + Re-Run (Modus 2+3)
@@ -314,7 +314,7 @@ PROTECTED_MBID_ARTISTS = {
     "years & years": "Years & Years",
 }
 
-app = FastAPI(title="TonArchiv", version="1.0.0")
+app = FastAPI(title="Lydra", version="1.0.0")
 
 
 # ---------------------------------------------------------------------------
@@ -597,16 +597,16 @@ if STATIC_DIR.exists():
         return FileResponse(STATIC_DIR / "index.html")
 `;
 
-  const readmeMd = `# TonArchiv — Homeserver Docker Audio-Tagger & Aufräumer
+  const readmeMd = `# Lydra — Homeserver Docker Audio-Tagger & Aufräumer
 
-TonArchiv läuft als **einzelner Docker-Container (FastAPI + React-Web-Dashboard)** ohne Node-Zwischenschicht.
+Lydra läuft als **einzelner Docker-Container (FastAPI + React-Web-Dashboard)** ohne Node-Zwischenschicht.
 Er analysiert deinen Musikordner über drei klar getrennte Modi (**Nur analysieren → Taggen → Verschieben & aufräumen**), prüft Formate strikt über den tatsächlichen Codec (\`ffprobe\`), bettet Cover, Songtexte, Tonart und BPM direkt per \`mutagen\` ein und sichert alle Änderungen über ein atomares Write-Ahead-Journal (\`rollback.json\`).
 
 ---
 
 ## Erster Testlauf
 
-> **Empfehlung:** Führe TonArchiv beim ersten Einsatz **unbedingt auf einer Testkopie mit 50–100 repräsentativen Dateien** aus (z. B. je ein FLAC-Album, ein M4A/ALAC-Album, ein MP3-Album, eine Compilation und ein paar DJ-Remixes), bevor du deine gesamte Bibliothek einbindest.
+> **Empfehlung:** Führe Lydra beim ersten Einsatz **unbedingt auf einer Testkopie mit 50–100 repräsentativen Dateien** aus (z. B. je ein FLAC-Album, ein M4A/ALAC-Album, ein MP3-Album, eine Compilation und ein paar DJ-Remixes), bevor du deine gesamte Bibliothek einbindest.
 
 \`\`\`bash
 # 1. Repository von GitHub klonen & Konfiguration anlegen
@@ -654,7 +654,7 @@ Trage beide Werte in \`.env\` ein. Der Container startet den FastAPI-Prozess dir
 
 3. **Bekannte Grenzen**
    - **ShazamIO (inoffizielle API):** ShazamIO nutzt keine offizielle Partner-API und kann jederzeit gedrosselt werden. Es ist per \`ENABLE_SHAZAMIO=false\` abschaltbar; Fehler oder Rate-Limits brechen niemals den Lauf ab.
-   - **Spektral-Cutoff-Check (Fake-FLAC) ist eine Heuristik:** Ein Frequenzabfall bei ~16 kHz deutet häufig auf transkodierte MP3s hin, kann aber auch bei warm abgemischten Vintage-Aufnahmen auftreten. TonArchiv markiert solche Dateien daher **ausschließlich mit einer Warnung** und sortiert sie niemals automatisch um.
+   - **Spektral-Cutoff-Check (Fake-FLAC) ist eine Heuristik:** Ein Frequenzabfall bei ~16 kHz deutet häufig auf transkodierte MP3s hin, kann aber auch bei warm abgemischten Vintage-Aufnahmen auftreten. Lydra markiert solche Dateien daher **ausschließlich mit einer Warnung** und sortiert sie niemals automatisch um.
    - **WAV-Tags sind je nach Player unzuverlässig:** ID3v2-Chunks in WAV-Dateien (insbesondere eingebettete Cover und Lyrics) werden von manchen Playern ignoriert oder nicht unterstützt. Deshalb ist \`WAV_EMBED_MEDIA=false\` standardmäßig deaktiviert.
    - **Essentia optional:** Auf Systemen ohne passendes Essentia-Wheel (z. B. bestimmten ARM-Builds) oder bei \`ENABLE_ESSENTIA=false\` fallen Key, BPM und Spektral-Check sauber weg, während Tagging, Cover, Lyrics und Sortierung vollständig weiterlaufen.
 
@@ -729,7 +729,7 @@ fi
     {
       filename: '.env.example',
       language: 'dotenv',
-      description: 'Alle Umgebungsvariablen inkl. TONARCHIV_IMAGE, PUID/PGID, API-Keys und Autostart',
+      description: 'Alle Umgebungsvariablen inkl. LYDRA_IMAGE, PUID/PGID, API-Keys und Autostart',
       content: envExample,
     },
     {

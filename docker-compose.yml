@@ -1,12 +1,12 @@
 services:
-  tonarchiv:
+  lydra:
     # Direkt in Portainer (Web Editor oder Git) einfuegbar — pullt das fertige Multi-Arch-Image automatisch.
-    image: "${TONARCHIV_IMAGE:-ghcr.io/finnh2008/audiomatchandsort:latest}"
+    image: "${LYDRA_IMAGE:-ghcr.io/finnh2008/lydra:latest}"
     pull_policy: always
-    container_name: tonarchiv
+    container_name: lydra
     restart: unless-stopped
     ports:
-      - "${TONARCHIV_PORT:-7070}:7070"
+      - "${LYDRA_PORT:-7070}:7070"
     environment:
       # --- Benutzerrechte & Pfade (wichtig fuer NAS/SMB) ---
       PUID: "${PUID:-1000}"
@@ -53,7 +53,7 @@ services:
       # WICHTIG: Genau ein einzelner Mount fuer atomares Verschieben im selben Dateisystem
       - "${HOST_MUSIC_DIR:-/srv/Music Full Quality}:/music"
       # Benanntes Docker-Volume: funktioniert in Portainer Web Editor & Git ohne lokalen ./config-Ordner
-      - "tonarchiv_config:/config"
+      - "lydra_config:/config"
 
 volumes:
-  tonarchiv_config:
+  lydra_config:

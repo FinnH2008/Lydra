@@ -5,8 +5,11 @@ import {
   AudioWaveform,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
+  Crown,
   Disc3,
+  Eye,
   FolderInput,
   FolderOpen,
   FolderTree,
@@ -15,6 +18,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Server,
   ShieldCheck,
   Sparkles,
@@ -41,6 +45,8 @@ import {
   CompanionFile,
   DuplicateDecision,
   DuplicateGroup,
+  DuplicateMatchReason,
+  DuplicateTiebreakerReason,
   EvaluatedTrackPlan,
   PipelineConfig,
   RollbackJournal,
@@ -82,6 +88,7 @@ interface CompactWizardViewProps {
   onRetagWithAudioId: (options: { scope: 'review' | 'all' }) => void;
   onSetClusterDecision: (clusterId: string, status: ArtistClusterStatus) => void;
   onResolveAllFuzzy: () => void;
+  onSelectDuplicateOriginal: (groupId: string, trackId: string) => void;
   onSetDuplicateDecision: (groupId: string, decision: DuplicateDecision) => void;
   onConfirmAllDuplicateRecommendations: () => void;
   onKeepAllDuplicates: () => void;
@@ -122,6 +129,19 @@ const STAGE_VARIANTS = {
   }),
 };
 
+const MATCH_REASON_LABELS: Record<DuplicateMatchReason, string> = {
+  mb_recording_id: 'Identische MusicBrainz Recording-ID',
+  acoustid_fingerprint: 'Identischer AcoustID-Fingerprint',
+  normalized_title_artist_duration: 'Gleicher Titel, Künstler & Dauer (±2 s)',
+};
+
+const TIEBREAKER_LABELS: Record<DuplicateTiebreakerReason, string> = {
+  higher_quality: 'Empfehlung: Höhere Audioqualität',
+  more_complete_tags: 'Empfehlung: Vollständigere Original-Tags',
+  larger_file_size: 'Empfehlung: Größere Datei',
+  older_mtime: 'Empfehlung: Ältere Originaldatei',
+};
+
 function formatEta(seconds: number): string {
   if (!seconds || seconds <= 0) return '0 s';
   if (seconds < 60) return `${seconds} s`;
@@ -132,6 +152,50 @@ function formatEta(seconds: number): string {
   const remMins = mins % 60;
   return remMins > 0 ? `${hours} Std. ${remMins} Min.` : `${hours} Std.`;
 }
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '—';
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
+
+function formatDuration(sec: number): string {
+  if (!sec || sec <= 0) return '—';
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatShortCodec(codec: string, extension: string): string {
+  const c = (codec || '').toUpperCase();
+  if (c.includes('FLAC')) return 'FLAC';
+  if (c.includes('ALAC')) return 'ALAC';
+  if (c.includes('PCM') || c.includes('WAV')) return 'WAV';
+  if (c.includes('AIFF')) return 'AIFF';
+  if (c.includes('OPUS')) return 'OPUS';
+  if (c.includes('AAC')) return 'AAC';
+  if (c.includes('VORBIS') || c.includes('OGG')) return 'OGG';
+  if (c.includes('MP3')) return 'MP3';
+  const ext = (extension || '').replace(/^\./, '').toUpperCase();
+  return ext || 'AUDIO';
+}
+
+function formatAudioSpecs(track: AudioTrack): string {
+  const parts: string[] = [];
+  if (track.bitDepth) {
+    parts.push(`${track.bitDepth}-bit`);
+  }
+  if (track.sampleRateHz > 0) {
+    parts.push(`${(track.sampleRateHz / 1000).toFixed(1).replace(/\.0$/, '')} kHz`);
+  }
+  if (track.bitrateKbps > 0) {
+    parts.push(`${track.bitrateKbps} kbps`);
+  }
+  return parts.join(' · ') || formatCodecLabel(track.codec, track.extension);
+}
+
+type AnalysisResultFilter = 'all' | 'lossless' | 'lossy' | 'dj_remix' | 'review';
 
 function getReviewTabDefault(
   openConflicts: number,
@@ -180,6 +244,7 @@ export function CompactWizardView({
   onRetagWithAudioId,
   onSetClusterDecision,
   onResolveAllFuzzy,
+  onSelectDuplicateOriginal,
   onSetDuplicateDecision,
   onConfirmAllDuplicateRecommendations,
   onKeepAllDuplicates,
@@ -192,6 +257,10 @@ export function CompactWizardView({
   const [currentStep, setCurrentStep] = useState<WizardStepId>('source');
   const [direction, setDirection] = useState<1 | -1>(1);
   const [dragActive, setDragActive] = useState(false);
+  const [analysisResultsOpen, setAnalysisResultsOpen] = useState(false);
+  const [analysisFilter, setAnalysisFilter] = useState<AnalysisResultFilter>('all');
+  const [analysisSearch, setAnalysisSearch] = useState('');
+  const [analysisVisibleLimit, setAnalysisVisibleLimit] = useState(30);
   const totalReviewCount = report.reviewLosslessCount + report.reviewLossyCount;
 
   const [reviewTab, setReviewTab] = useState<'artists' | 'duplicates' | 'review'>(() =>
@@ -301,6 +370,42 @@ export function CompactWizardView({
     [tracks]
   );
 
+  const filteredAnalysisTracks = useMemo(() => {
+    const q = analysisSearch.trim().toLowerCase();
+    return tracks.filter((track) => {
+      const plan = trackPlans.get(track.id);
+      if (analysisFilter === 'lossless' && plan?.codecQuality !== 'lossless') return false;
+      if (
+        analysisFilter === 'lossy' &&
+        plan?.codecQuality !== 'lossy_high' &&
+        plan?.codecQuality !== 'lossy_low'
+      ) {
+        return false;
+      }
+      if (analysisFilter === 'dj_remix' && plan?.classification !== 'dj_remix') return false;
+      if (
+        analysisFilter === 'review' &&
+        plan?.classification !== 'review_low_confidence' &&
+        plan?.classification !== 'review_no_release_match'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = `${track.artist} ${track.title} ${track.album} ${track.fileName} ${plan?.targetRelativePath ?? ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [tracks, trackPlans, analysisFilter, analysisSearch]);
+
+  const handleOpenAnalysisBreakdown = (filter: AnalysisResultFilter) => {
+    if (analysisResultsOpen && analysisFilter === filter) {
+      setAnalysisResultsOpen(false);
+    } else {
+      setAnalysisFilter(filter);
+      setAnalysisVisibleLimit(30);
+      setAnalysisResultsOpen(true);
+    }
+  };
+
   const queuePercent =
     queue.totalCount > 0 ? Math.min(100, Math.round((queue.processedCount / queue.totalCount) * 100)) : 0;
 
@@ -374,7 +479,7 @@ export function CompactWizardView({
   const totalTargetCount = Math.max(1, tracks.length);
 
   return (
-    <div className="relative min-h-screen w-full bg-[#0B0E14] text-slate-100 flex flex-col overflow-x-hidden">
+    <div className="relative min-h-screen w-full bg-[#0B0E14] text-slate-100 flex flex-col overflow-x-clip">
       {/* Subtle Ambient Animated Background Layer (strictly transform & opacity) */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <motion.div
@@ -414,7 +519,7 @@ export function CompactWizardView({
       />
 
       {/* TOP WIZARD BAR */}
-      <header className="relative z-20 sticky top-0 bg-[#0B0E14]/90 backdrop-blur-md border-b border-[#1F2737]">
+      <header className="sticky top-0 z-20 bg-[#0B0E14]/90 backdrop-blur-md border-b border-[#1F2737]">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
           {/* Left: Brand */}
           <div className="flex items-center gap-2.5 shrink-0">
@@ -422,7 +527,7 @@ export function CompactWizardView({
               <Disc3 className="h-4 w-4 text-sky-400" />
             </div>
             <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
-              TonArchiv
+              Lydra
             </span>
           </div>
 
@@ -781,247 +886,467 @@ export function CompactWizardView({
             {/* STEP 2: ANALYSE & ERKENNUNG (MODUS 1)                             */}
             {/* ================================================================= */}
             {currentStep === 'analyze' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                {/* Left: Kinetic Progress Ring & Control Center */}
-                <div className="lg:col-span-7 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between">
-                  <div className="flex flex-col sm:flex-row items-center gap-7">
-                    {/* Circular Progress Ring */}
-                    <div className="relative h-36 w-36 shrink-0 flex items-center justify-center">
-                      <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90" aria-hidden="true">
-                        <circle
-                          cx="60"
-                          cy="60"
-                          r="50"
-                          fill="none"
-                          stroke="#1F2737"
-                          strokeWidth="8"
-                        />
-                        <motion.circle
-                          cx="60"
-                          cy="60"
-                          r="50"
-                          fill="none"
-                          stroke={mode1Completed ? '#34D399' : '#38BDF8'}
-                          strokeWidth="8"
-                          strokeLinecap="round"
-                          strokeDasharray={314.16}
-                          animate={{
-                            strokeDashoffset:
-                              314.16 *
-                              (1 -
-                                (queueBusy
-                                  ? queuePercent / 100
-                                  : mode1Completed
-                                    ? 1
-                                    : 0.14)),
-                          }}
-                          transition={{ duration: 0.5, ease: EASE_STUDIO }}
-                        />
-                      </svg>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                        <span className="font-mono text-2xl font-bold tabular-nums text-slate-50">
-                          {queueBusy ? `${queuePercent}%` : mode1Completed ? '100%' : 'Bereit'}
-                        </span>
-                        <span className="text-[11px] text-slate-400 mt-0.5">
-                          {queueBusy ? 'Scan aktiv' : mode1Completed ? 'Analysiert' : 'Modus 1'}
-                        </span>
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                  {/* Left: Kinetic Progress Ring & Control Center */}
+                  <div className="lg:col-span-7 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between">
+                    <div className="flex flex-col sm:flex-row items-center gap-7">
+                      {/* Circular Progress Ring */}
+                      <div className="relative h-36 w-36 shrink-0 flex items-center justify-center">
+                        <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90" aria-hidden="true">
+                          <circle
+                            cx="60"
+                            cy="60"
+                            r="50"
+                            fill="none"
+                            stroke="#1F2737"
+                            strokeWidth="8"
+                          />
+                          <motion.circle
+                            cx="60"
+                            cy="60"
+                            r="50"
+                            fill="none"
+                            stroke={mode1Completed ? '#34D399' : '#38BDF8'}
+                            strokeWidth="8"
+                            strokeLinecap="round"
+                            strokeDasharray={314.16}
+                            animate={{
+                              strokeDashoffset:
+                                314.16 *
+                                (1 -
+                                  (queueBusy
+                                    ? queuePercent / 100
+                                    : mode1Completed
+                                      ? 1
+                                      : 0.14)),
+                            }}
+                            transition={{ duration: 0.5, ease: EASE_STUDIO }}
+                          />
+                        </svg>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                          <span className="font-mono text-2xl font-bold tabular-nums text-slate-50">
+                            {queueBusy ? `${queuePercent}%` : mode1Completed ? '100%' : 'Bereit'}
+                          </span>
+                          <span className="text-[11px] text-slate-400 mt-0.5">
+                            {queueBusy ? 'Scan aktiv' : mode1Completed ? 'Analysiert' : 'Modus 1'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 text-center sm:text-left space-y-2.5 min-w-0">
+                        <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-50">
+                          {queueBusy
+                            ? 'Analyse läuft im Hintergrund …'
+                            : mode1Completed
+                              ? 'Read-Only Analyse abgeschlossen'
+                              : 'Bereit für den Read-Only Scan'}
+                        </h2>
+                        <p className="text-sm text-slate-400 leading-relaxed">
+                          {queueBusy
+                            ? queue.currentTrackLabel || 'Prüfe Audio-Streams und Metadaten …'
+                            : mode1Completed
+                              ? 'Alle Zielpfade, Codecs, Künstler-Varianten und Duplikate wurden ohne Dateiänderung berechnet.'
+                              : 'Liest echte Audio-Streams, trennt ALAC von AAC und ruft MusicBrainz-, Cover- und Lyrics-Vorschläge ab. Es wird noch nichts verändert.'}
+                        </p>
+
+                        {queueBusy && (
+                          <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-300">
+                            <span>
+                              {queue.processedCount} / {queue.totalCount} Tracks
+                            </span>
+                            <span>ETA: {formatEta(queue.etaSeconds)}</span>
+                            <span>Cache-Treffer: {queue.cacheHitCount}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex-1 text-center sm:text-left space-y-2.5 min-w-0">
-                      <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-50">
-                        {queueBusy
-                          ? 'Analyse läuft im Hintergrund …'
-                          : mode1Completed
-                            ? 'Read-Only Analyse abgeschlossen'
-                            : 'Bereit für den Read-Only Scan'}
-                      </h2>
-                      <p className="text-sm text-slate-400 leading-relaxed">
-                        {queueBusy
-                          ? queue.currentTrackLabel || 'Prüfe Audio-Streams und Metadaten …'
-                          : mode1Completed
-                            ? 'Alle Zielpfade, Codecs, Künstler-Varianten und Duplikate wurden ohne Dateiänderung berechnet.'
-                            : 'Liest echte Audio-Streams, trennt ALAC von AAC und ruft MusicBrainz-, Cover- und Lyrics-Vorschläge ab. Es wird noch nichts verändert.'}
-                      </p>
+                    {/* Full-Width Studio Acoustic Spectrum Bar */}
+                    <div
+                      className="my-6 h-12 rounded-xl bg-[#0B0E14] border border-[#1F2737] px-4 py-2 flex items-end justify-between gap-1 overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      {[
+                        26, 48, 34, 72, 54, 88, 62, 96, 44, 78, 66, 92, 50, 74, 38, 84, 58, 90,
+                        46, 70, 56, 82, 42, 64, 36, 52, 32, 44,
+                      ].map((h, idx) => (
+                        <motion.span
+                          key={idx}
+                          className={`flex-1 max-w-[8px] rounded-t-full origin-bottom ${
+                            mode1Completed ? 'bg-emerald-400/75' : 'bg-sky-400/80'
+                          }`}
+                          style={{ height: `${h}%` }}
+                          animate={
+                            queueBusy
+                              ? { scaleY: [0.22, 1, 0.38, 0.88, 0.22] }
+                              : { scaleY: mode1Completed ? 0.62 : 0.24 }
+                          }
+                          transition={{
+                            duration: 0.9 + (idx % 6) * 0.12,
+                            repeat: queueBusy ? Infinity : 0,
+                            ease: 'easeInOut',
+                          }}
+                        />
+                      ))}
+                    </div>
+
+                    {/* Action Controls */}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!queueBusy && nextAction.mode === 'analyze' && (
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.98 }}
+                          onClick={onStartPrimaryAction}
+                          className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-sm hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+                        >
+                          <Play className="h-4 w-4" />
+                          <span>Modus 1: Analyse starten</span>
+                        </motion.button>
+                      )}
 
                       {queueBusy && (
-                        <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-300">
+                        <button
+                          type="button"
+                          onClick={queue.status === 'paused' ? onResumeQueue : onPauseQueue}
+                          className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {queue.status === 'paused' ? (
+                            <>
+                              <Play className="h-4 w-4" />
+                              <span>Fortsetzen</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="h-4 w-4" />
+                              <span>Pausieren</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {!queueBusy && lookupFailedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onRetryFailedLookups({ includeUnmatched: false })}
+                          className="inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-amber-400/35 text-amber-300 font-medium text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw className="h-4 w-4" />
+                          <span>{lookupFailedCount} fehlgeschlagene nachprüfen</span>
+                        </button>
+                      )}
+
+                      {tracks.length > 0 && (
+                        <button
+                          type="button"
+                          aria-expanded={analysisResultsOpen}
+                          onClick={() => setAnalysisResultsOpen((prev) => !prev)}
+                          className={`inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl border text-sm font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                            analysisResultsOpen
+                              ? 'bg-sky-400/15 border-sky-400/45 text-sky-200'
+                              : 'bg-[#19202D] border-[#283449] text-slate-200 hover:bg-[#222C3D]'
+                          }`}
+                        >
+                          <Eye className="h-4 w-4 text-sky-400 shrink-0" />
                           <span>
-                            {queue.processedCount} / {queue.totalCount} Tracks
+                            {analysisResultsOpen
+                              ? 'Analyse-Ergebnis ausblenden'
+                              : `Analyse-Ergebnis einblenden (${tracks.length})`}
                           </span>
-                          <span>ETA: {formatEta(queue.etaSeconds)}</span>
-                          <span>Cache-Treffer: {queue.cacheHitCount}</span>
-                        </div>
+                          <ChevronDown
+                            className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                              analysisResultsOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
+
+                      {!queueBusy && mode1Completed && (
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.98 }}
+                          onClick={handleNext}
+                          className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-emerald-400 text-slate-950 font-semibold text-sm hover:bg-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Ergebnisse prüfen</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </motion.button>
                       )}
                     </div>
                   </div>
 
-                  {/* Animated Frequency Visualizer Strip during active scan */}
-                  <div
-                    className="my-6 h-10 rounded-xl bg-[#0B0E14] border border-[#1F2737] px-4 flex items-end justify-center gap-1.5 overflow-hidden"
-                    aria-hidden="true"
-                  >
-                    {[28, 64, 42, 85, 58, 94, 46, 76, 62, 88, 52, 70, 38, 82, 48, 66].map((h, idx) => (
-                      <motion.span
-                        key={idx}
-                        className={`w-1.5 rounded-t-full origin-bottom ${
-                          mode1Completed ? 'bg-emerald-400/75' : 'bg-sky-400/80'
-                        }`}
-                        style={{ height: `${h}%` }}
-                        animate={
-                          queueBusy
-                            ? { scaleY: [0.25, 1, 0.4, 0.9, 0.25] }
-                            : { scaleY: mode1Completed ? 0.45 : 0.2 }
-                        }
-                        transition={{
-                          duration: 0.95 + (idx % 5) * 0.14,
-                          repeat: queueBusy ? Infinity : 0,
-                          ease: 'easeInOut',
-                        }}
-                      />
-                    ))}
-                  </div>
+                  {/* Right: Options & Clickable Breakdown Cards */}
+                  <div className="lg:col-span-5 flex flex-col gap-5">
+                    <div className="rounded-2xl bg-[#131822] border border-[#1F2737] p-6 space-y-4">
+                      <h3 className="font-display text-base font-semibold text-slate-100">
+                        Erkennungs-Optionen
+                      </h3>
 
-                  {/* Action Controls */}
-                  <div className="flex flex-wrap items-center gap-3">
-                    {!queueBusy && nextAction.mode === 'analyze' && (
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.98 }}
-                        onClick={onStartPrimaryAction}
-                        className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-sm hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
-                      >
-                        <Play className="h-4 w-4" />
-                        <span>Modus 1: Analyse starten</span>
-                      </motion.button>
-                    )}
+                      <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
+                        <div>
+                          <div className="text-sm font-medium text-slate-200">Cover-Art abrufen</div>
+                          <div className="text-xs text-slate-400">Cover Art Archive · min. 1000×1000</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={config.embedCover}
+                          onChange={(e) => onChangeConfig({ embedCover: e.target.checked })}
+                          className="h-5 w-5 accent-sky-400 rounded cursor-pointer"
+                        />
+                      </label>
 
-                    {queueBusy && (
-                      <button
-                        type="button"
-                        onClick={queue.status === 'paused' ? onResumeQueue : onPauseQueue}
-                        className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        {queue.status === 'paused' ? (
-                          <>
-                            <Play className="h-4 w-4" />
-                            <span>Fortsetzen</span>
-                          </>
-                        ) : (
-                          <>
-                            <Pause className="h-4 w-4" />
-                            <span>Pausieren</span>
-                          </>
-                        )}
-                      </button>
-                    )}
+                      <div className="border-t border-[#1F2737]" />
 
-                    {!queueBusy && lookupFailedCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onRetryFailedLookups({ includeUnmatched: false })}
-                        className="inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-amber-400/35 text-amber-300 font-medium text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <RefreshCw className="h-4 w-4" />
-                        <span>{lookupFailedCount} fehlgeschlagene nachprüfen</span>
-                      </button>
-                    )}
+                      <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
+                        <div>
+                          <div className="text-sm font-medium text-slate-200">Synced Lyrics (.lrc)</div>
+                          <div className="text-xs text-slate-400">LRCLIB · Eingebettet &amp; als Sidecar</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={config.fetchLyrics}
+                          onChange={(e) => onChangeConfig({ fetchLyrics: e.target.checked })}
+                          className="h-5 w-5 accent-sky-400 rounded cursor-pointer"
+                        />
+                      </label>
 
-                    {!queueBusy && mode1Completed && (
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.98 }}
-                        onClick={handleNext}
-                        className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-emerald-400 text-slate-950 font-semibold text-sm hover:bg-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <span>Ergebnisse prüfen</span>
-                        <ArrowRight className="h-4 w-4" />
-                      </motion.button>
-                    )}
+                      <div className="border-t border-[#1F2737]" />
+
+                      <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
+                        <div>
+                          <div className="text-sm font-medium text-slate-200">
+                            Review-Tracks am Ursprungsort
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            Unklare Dateien nicht in _Review/ verschieben
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={config.keepReviewTracksInPlace}
+                          onChange={(e) =>
+                            onChangeConfig({ keepReviewTracksInPlace: e.target.checked })
+                          }
+                          className="h-5 w-5 accent-sky-400 rounded cursor-pointer"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Interactive 2x2 Breakdown — click any card to open filtered Analysis Results */}
+                    <div className="grid grid-cols-2 gap-3 flex-1">
+                      {(
+                        [
+                          {
+                            id: 'lossless' as const,
+                            label: 'Lossless',
+                            value: report.losslessCount,
+                            color: 'text-sky-300',
+                            activeBorder: 'border-sky-400/55 bg-sky-400/[0.06]',
+                          },
+                          {
+                            id: 'lossy' as const,
+                            label: 'Lossy',
+                            value: report.lossyHighCount + report.lossyLowCount,
+                            color: 'text-indigo-300',
+                            activeBorder: 'border-indigo-400/55 bg-indigo-400/[0.06]',
+                          },
+                          {
+                            id: 'dj_remix' as const,
+                            label: 'DJ-Remixe',
+                            value: report.djRemixCount,
+                            color: 'text-emerald-300',
+                            activeBorder: 'border-emerald-400/55 bg-emerald-400/[0.06]',
+                          },
+                          {
+                            id: 'review' as const,
+                            label: 'In Review',
+                            value: totalReviewCount,
+                            color: 'text-amber-300',
+                            activeBorder: 'border-amber-400/55 bg-amber-400/[0.06]',
+                          },
+                        ] as const
+                      ).map((stat) => {
+                        const isActive = analysisResultsOpen && analysisFilter === stat.id;
+                        return (
+                          <button
+                            key={stat.id}
+                            type="button"
+                            onClick={() => handleOpenAnalysisBreakdown(stat.id)}
+                            className={`text-left rounded-xl border p-4 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                              isActive
+                                ? stat.activeBorder
+                                : 'bg-[#131822] border-[#1F2737] hover:border-slate-600'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 w-full">
+                              <span className="text-xs text-slate-400">{stat.label}</span>
+                              <span className="text-[11px] text-slate-500">
+                                {isActive ? 'Aktiv' : 'Ansehen'}
+                              </span>
+                            </div>
+                            <span
+                              className={`font-mono text-2xl font-bold tabular-nums mt-1 ${stat.color}`}
+                            >
+                              {stat.value}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
-                {/* Right: Options & Live Breakdown */}
-                <div className="lg:col-span-5 flex flex-col gap-5">
-                  <div className="rounded-2xl bg-[#131822] border border-[#1F2737] p-6 space-y-4">
-                    <h3 className="font-display text-base font-semibold text-slate-100">
-                      Erkennungs-Optionen
-                    </h3>
-
-                    <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
-                      <div>
-                        <div className="text-sm font-medium text-slate-200">Cover-Art abrufen</div>
-                        <div className="text-xs text-slate-400">Cover Art Archive · min. 1000×1000</div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={config.embedCover}
-                        onChange={(e) => onChangeConfig({ embedCover: e.target.checked })}
-                        className="h-5 w-5 accent-sky-400 rounded cursor-pointer"
-                      />
-                    </label>
-
-                    <div className="border-t border-[#1F2737]" />
-
-                    <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
-                      <div>
-                        <div className="text-sm font-medium text-slate-200">Synced Lyrics (.lrc)</div>
-                        <div className="text-xs text-slate-400">LRCLIB · Eingebettet &amp; als Sidecar</div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={config.fetchLyrics}
-                        onChange={(e) => onChangeConfig({ fetchLyrics: e.target.checked })}
-                        className="h-5 w-5 accent-sky-400 rounded cursor-pointer"
-                      />
-                    </label>
-
-                    <div className="border-t border-[#1F2737]" />
-
-                    <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
-                      <div>
-                        <div className="text-sm font-medium text-slate-200">
-                          Review-Tracks am Ursprungsort
+                {/* Expandable Analysis Result Panel */}
+                <AnimatePresence initial={false}>
+                  {analysisResultsOpen && (
+                    <motion.div
+                      key="analysis-results-panel"
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -8 }}
+                      transition={{ duration: 0.25, ease: EASE_STUDIO }}
+                      className="rounded-2xl bg-[#131822] border border-[#1F2737] p-5 sm:p-6 space-y-4"
+                    >
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0B0E14] border border-[#1F2737] overflow-x-auto no-scrollbar">
+                          {(
+                            [
+                              { id: 'all', label: 'Alle', count: tracks.length },
+                              { id: 'lossless', label: 'Lossless', count: report.losslessCount },
+                              {
+                                id: 'lossy',
+                                label: 'Lossy',
+                                count: report.lossyHighCount + report.lossyLowCount,
+                              },
+                              { id: 'dj_remix', label: 'DJ-Remixe', count: report.djRemixCount },
+                              { id: 'review', label: 'Review', count: totalReviewCount },
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => {
+                                setAnalysisFilter(tab.id);
+                                setAnalysisVisibleLimit(30);
+                              }}
+                              className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                                analysisFilter === tab.id
+                                  ? 'bg-[#19202D] text-slate-50'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <span>{tab.label}</span>
+                              <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                                {tab.count}
+                              </span>
+                            </button>
+                          ))}
                         </div>
-                        <div className="text-xs text-slate-400">
-                          Unklare Dateien nicht in _Review/ verschieben
+
+                        <div className="relative w-full md:w-72">
+                          <Search className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={analysisSearch}
+                            onChange={(e) => setAnalysisSearch(e.target.value)}
+                            placeholder="Track, Künstler oder Zielpfad suchen …"
+                            aria-label="Analyse-Ergebnis durchsuchen"
+                            className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                          />
                         </div>
                       </div>
-                      <input
-                        type="checkbox"
-                        checked={config.keepReviewTracksInPlace}
-                        onChange={(e) =>
-                          onChangeConfig({ keepReviewTracksInPlace: e.target.checked })
-                        }
-                        className="h-5 w-5 accent-sky-400 rounded cursor-pointer"
-                      />
-                    </label>
-                  </div>
 
-                  {/* Live 2x2 Breakdown */}
-                  <div className="grid grid-cols-2 gap-3 flex-1">
-                    {[
-                      { label: 'Lossless', value: report.losslessCount, color: 'text-sky-300' },
-                      {
-                        label: 'Lossy',
-                        value: report.lossyHighCount + report.lossyLowCount,
-                        color: 'text-indigo-300',
-                      },
-                      { label: 'DJ-Remixe', value: report.djRemixCount, color: 'text-emerald-300' },
-                      { label: 'In Review', value: totalReviewCount, color: 'text-amber-300' },
-                    ].map((stat) => (
-                      <div
-                        key={stat.label}
-                        className="rounded-xl bg-[#131822] border border-[#1F2737] p-4 flex flex-col justify-between"
-                      >
-                        <span className="text-xs text-slate-400">{stat.label}</span>
-                        <span className={`font-mono text-2xl font-bold tabular-nums mt-1 ${stat.color}`}>
-                          {stat.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                      {filteredAnalysisTracks.length === 0 ? (
+                        <p className="text-sm text-slate-400 py-6 text-center">
+                          Keine Tracks für diesen Filter gefunden.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                          {filteredAnalysisTracks.slice(0, analysisVisibleLimit).map((track) => {
+                            const plan = trackPlans.get(track.id);
+                            const isLossless = plan?.codecQuality === 'lossless';
+                            const statusLabel = plan?.isDuplicateToMove
+                              ? 'Duplikat → _Duplikate/'
+                              : plan?.classification === 'dj_remix'
+                                ? 'DJ-Remix'
+                                : plan?.classification === 'review_low_confidence' ||
+                                    plan?.classification === 'review_no_release_match'
+                                  ? 'In Review'
+                                  : 'Album-Track';
+                            const statusColor = plan?.isDuplicateToMove
+                              ? 'text-amber-300'
+                              : plan?.classification === 'dj_remix'
+                                ? 'text-emerald-300'
+                                : plan?.classification === 'review_low_confidence' ||
+                                    plan?.classification === 'review_no_release_match'
+                                  ? 'text-amber-300'
+                                  : 'text-sky-300';
+
+                            return (
+                              <button
+                                key={track.id}
+                                type="button"
+                                onClick={() => onSelectTrack(track.id)}
+                                className="w-full text-left rounded-xl bg-[#0B0E14] border border-[#1F2737] hover:border-sky-400/45 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors cursor-pointer"
+                              >
+                                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                                  <div
+                                    className={`h-10 w-12 rounded-lg border flex items-center justify-center font-mono text-[11px] font-bold shrink-0 ${
+                                      isLossless
+                                        ? 'bg-sky-400/12 border-sky-400/30 text-sky-300'
+                                        : 'bg-[#131822] border-[#253045] text-slate-300'
+                                    }`}
+                                  >
+                                    {formatShortCodec(track.codec, track.extension)}
+                                  </div>
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="text-sm font-semibold text-slate-100 truncate">
+                                      {track.artist || 'Unbekannt'} — {track.title || track.fileName}
+                                    </div>
+                                    <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap font-mono tabular-nums">
+                                      <span>{formatAudioSpecs(track)}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{formatBytes(track.sizeBytes)}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className={`font-sans font-medium ${statusColor}`}>
+                                        {statusLabel}
+                                      </span>
+                                    </div>
+                                    {plan?.targetRelativePath && (
+                                      <div
+                                        className="text-[11px] font-mono text-slate-500 truncate pt-0.5"
+                                        title={plan.targetRelativePath}
+                                      >
+                                        → {plan.targetRelativePath}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <span className="text-xs font-medium text-sky-400 whitespace-nowrap shrink-0 self-end sm:self-center">
+                                  Details →
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          {filteredAnalysisTracks.length > analysisVisibleLimit && (
+                            <div className="pt-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setAnalysisVisibleLimit((prev) => prev + 40)}
+                                className="px-4 py-2 min-h-[38px] rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer"
+                              >
+                                Weitere anzeigen ({filteredAnalysisTracks.length - analysisVisibleLimit}{' '}
+                                übrig)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             )}
 
@@ -1226,7 +1551,7 @@ export function CompactWizardView({
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -8 }}
                         transition={{ duration: 0.2 }}
-                        className="space-y-3"
+                        className="space-y-5"
                       >
                         {actionableDuplicates.length === 0 ? (
                           <div className="py-12 text-center space-y-2.5">
@@ -1243,67 +1568,217 @@ export function CompactWizardView({
                             const groupTracks = group.trackIds
                               .map((id) => tracks.find((t) => t.id === id))
                               .filter((t): t is AudioTrack => Boolean(t));
-                            const winner = groupTracks.find((t) => t.id === group.selectedOriginalId);
+
+                            const decisionLabel =
+                              group.decision === 'confirmed'
+                                ? 'Duplikat → _Duplikate/'
+                                : group.decision === 'keep_both'
+                                  ? 'Alle Dateien behalten'
+                                  : 'Entscheidung offen';
+
+                            const decisionColor =
+                              group.decision === 'confirmed'
+                                ? 'text-emerald-400'
+                                : group.decision === 'keep_both'
+                                  ? 'text-sky-400'
+                                  : 'text-amber-400';
+
                             return (
                               <div
                                 key={group.id}
-                                className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                                className="rounded-2xl bg-[#0B0E14] border border-[#1F2737] p-5 space-y-4"
                               >
-                                <div className="space-y-1 min-w-0">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="font-display text-base font-semibold text-slate-100 truncate">
-                                      {group.title}
-                                    </span>
-                                    <span className="text-xs text-slate-400">
-                                      · {groupTracks.length} Dateien
-                                    </span>
-                                    <span
-                                      className={`text-xs font-medium ${
+                                {/* Duplicate Group Header */}
+                                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#1F2737]">
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <h3 className="font-display text-lg font-bold text-slate-50 truncate">
+                                        {group.canonicalArtist} — {group.title}
+                                      </h3>
+                                      <span className={`text-xs font-semibold ${decisionColor}`}>
+                                        · {decisionLabel}
+                                      </span>
+                                    </div>
+                                    <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                                      <span>{MATCH_REASON_LABELS[group.matchReason]}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-slate-300">
+                                        {TIEBREAKER_LABELS[group.tiebreakerReason]}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {/* Group Decision Segmented Action */}
+                                  <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#131822] border border-[#1F2737] shrink-0 self-start lg:self-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => onSetDuplicateDecision(group.id, 'confirmed')}
+                                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                         group.decision === 'confirmed'
-                                          ? 'text-emerald-400'
-                                          : group.decision === 'keep_both'
-                                            ? 'text-sky-400'
-                                            : 'text-amber-400'
+                                          ? 'bg-emerald-400 text-slate-950'
+                                          : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
                                       }`}
                                     >
-                                      ·{' '}
-                                      {group.decision === 'confirmed'
-                                        ? 'Duplikat → _Duplikate/'
-                                        : group.decision === 'keep_both'
-                                          ? 'Alle behalten'
-                                          : 'Offen'}
-                                    </span>
+                                      In _Duplikate/ verschieben
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onSetDuplicateDecision(group.id, 'keep_both')}
+                                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                        group.decision === 'keep_both'
+                                          ? 'bg-sky-400 text-slate-950 font-semibold'
+                                          : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
+                                      }`}
+                                    >
+                                      Alle behalten
+                                    </button>
                                   </div>
-                                  {winner && (
-                                    <p className="text-xs text-slate-400 font-mono truncate">
-                                      Original: {winner.fileName} ({formatCodecLabel(winner.codec, winner.extension)})
-                                    </p>
-                                  )}
                                 </div>
 
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => onSetDuplicateDecision(group.id, 'confirmed')}
-                                    className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                                      group.decision === 'confirmed'
-                                        ? 'bg-emerald-400 text-slate-950'
-                                        : 'bg-[#19202D] text-slate-200 hover:bg-sky-400 hover:text-slate-950'
-                                    }`}
-                                  >
-                                    Verschieben
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onSetDuplicateDecision(group.id, 'keep_both')}
-                                    className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                      group.decision === 'keep_both'
-                                        ? 'bg-sky-400/20 text-sky-300 border border-sky-400/40'
-                                        : 'bg-[#131822] border border-[#1F2737] text-slate-300 hover:text-slate-100'
-                                    }`}
-                                  >
-                                    Behalten
-                                  </button>
+                                {/* Side-by-Side Audio File Comparison Cards */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
+                                  {groupTracks.map((track) => {
+                                    const isOriginal = track.id === group.selectedOriginalId;
+                                    const isRecommended = track.id === group.recommendedOriginalId;
+                                    const plan = trackPlans.get(track.id);
+                                    const isLossless = plan?.codecQuality === 'lossless';
+                                    const willMoveToDuplicates =
+                                      !isOriginal && group.decision !== 'keep_both';
+
+                                    return (
+                                      <motion.div
+                                        key={track.id}
+                                        layout
+                                        transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+                                        className={`rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
+                                          isOriginal
+                                            ? 'bg-emerald-400/[0.06] border-emerald-400/45'
+                                            : willMoveToDuplicates
+                                              ? 'bg-amber-400/[0.04] border-amber-400/30'
+                                              : 'bg-[#131822] border-[#1F2737]'
+                                        }`}
+                                      >
+                                        <div className="space-y-3">
+                                          {/* Top Status Row */}
+                                          <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2 min-w-0">
+                                              {isOriginal ? (
+                                                <Crown className="h-4 w-4 text-emerald-400 shrink-0" />
+                                              ) : (
+                                                <Copy className="h-4 w-4 text-amber-400 shrink-0" />
+                                              )}
+                                              <span
+                                                className={`text-xs font-semibold truncate ${
+                                                  isOriginal
+                                                    ? 'text-emerald-300'
+                                                    : willMoveToDuplicates
+                                                      ? 'text-amber-300'
+                                                      : 'text-sky-300'
+                                                }`}
+                                              >
+                                                {isOriginal
+                                                  ? 'Original · Bleibt im Album'
+                                                  : willMoveToDuplicates
+                                                    ? 'Duplikat · → _Duplikate/'
+                                                    : 'Bleibt ebenfalls erhalten'}
+                                              </span>
+                                            </div>
+                                            {isRecommended && (
+                                              <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                                                Empfohlen
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {/* Format Monogram + File Name */}
+                                          <div className="flex items-start gap-3">
+                                            <div
+                                              className={`h-11 w-14 rounded-lg border flex flex-col items-center justify-center font-mono shrink-0 ${
+                                                isLossless
+                                                  ? 'bg-sky-400/12 border-sky-400/30 text-sky-300'
+                                                  : 'bg-[#19202D] border-[#263248] text-slate-300'
+                                              }`}
+                                            >
+                                              <span className="text-xs font-bold leading-none">
+                                                {formatShortCodec(track.codec, track.extension)}
+                                              </span>
+                                              <span className="text-[9px] text-slate-400 mt-1 leading-none">
+                                                {isLossless ? 'Lossless' : 'Lossy'}
+                                              </span>
+                                            </div>
+
+                                            <div className="min-w-0 flex-1">
+                                              <div
+                                                className="text-sm font-semibold text-slate-100 truncate"
+                                                title={track.fileName}
+                                              >
+                                                {track.fileName}
+                                              </div>
+                                              <div
+                                                className="text-[11px] font-mono text-slate-500 truncate mt-0.5"
+                                                title={track.sourceRelativePath}
+                                              >
+                                                {track.sourceRelativePath}
+                                              </div>
+                                            </div>
+                                          </div>
+
+                                          {/* Clean Technical Spec Grid */}
+                                          <div className="grid grid-cols-[minmax(0,1.8fr)_minmax(0,0.7fr)_minmax(0,0.55fr)] gap-3 pt-2 border-t border-[#1F2737]/80 text-xs">
+                                            <div className="min-w-0">
+                                              <div className="text-[11px] text-slate-500">Qualität</div>
+                                              <div
+                                                className="font-mono tabular-nums text-slate-200 mt-0.5 truncate"
+                                                title={formatAudioSpecs(track)}
+                                              >
+                                                {formatAudioSpecs(track)}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-[11px] text-slate-500">Größe</div>
+                                              <div className="font-mono tabular-nums text-slate-200 mt-0.5">
+                                                {formatBytes(track.sizeBytes)}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-[11px] text-slate-500">Dauer</div>
+                                              <div className="font-mono tabular-nums text-slate-200 mt-0.5">
+                                                {formatDuration(track.durationSec)}
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        {/* Per-File Footer Actions */}
+                                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2737]/80">
+                                          {isOriginal ? (
+                                            <span className="text-xs text-emerald-400 font-medium flex items-center gap-1.5">
+                                              <Check className="h-3.5 w-3.5" />
+                                              <span>Als Original aktiv</span>
+                                            </span>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onSelectDuplicateOriginal(group.id, track.id)
+                                              }
+                                              className="px-3 py-1.5 min-h-[34px] rounded-lg bg-[#19202D] border border-[#2A364B] text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+                                            >
+                                              Als Original wählen
+                                            </button>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={() => onSelectTrack(track.id)}
+                                            className="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-medium text-sky-400 hover:bg-[#19202D] transition-colors cursor-pointer whitespace-nowrap"
+                                          >
+                                            Inspektor →
+                                          </button>
+                                        </div>
+                                      </motion.div>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             );
@@ -1549,7 +2024,7 @@ export function CompactWizardView({
                     </button>
                     {!backendConnected && (
                       <p className="text-xs text-slate-500 pt-1">
-                        Musik-ID ist aktiv, sobald dein TonArchiv Docker-Container verbunden ist.
+                        Musik-ID ist aktiv, sobald dein Lydra Docker-Container verbunden ist.
                       </p>
                     )}
                   </div>
@@ -1745,7 +2220,7 @@ export function CompactWizardView({
       </main>
 
       {/* BOTTOM WIZARD ACTION DOCK */}
-      <footer className="relative z-20 sticky bottom-0 bg-[#0B0E14]/92 backdrop-blur-md border-t border-[#1F2737]">
+      <footer className="sticky bottom-0 z-20 bg-[#0B0E14]/92 backdrop-blur-md border-t border-[#1F2737]">
         <div className="max-w-[1240px] mx-auto px-4 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
           {/* Left: Back or View Selector */}
           {progress.prevStep ? (

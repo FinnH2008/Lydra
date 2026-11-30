@@ -1,5 +1,5 @@
 # =============================================================================
-# TonArchiv — Multi-Stage Single-Container Dockerfile (Port 7070)
+# Lydra — Multi-Stage Single-Container Dockerfile (Port 7070)
 # Direkt aus GitHub baubar: docker compose up -d --build
 # =============================================================================
 
@@ -21,7 +21,7 @@ ARG INSTALL_ESSENTIA=false
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    TONARCHIV_PORT=7070
+    LYDRA_PORT=7070
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -37,11 +37,11 @@ WORKDIR /app
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r /app/requirements.txt \
-    && (pip install --no-cache-dir "shazamio>=0.6.0" || echo "[TonArchiv] ShazamIO optional nicht verfuegbar — AcoustID/MusicBrainz bleiben aktiv")
+    && (pip install --no-cache-dir "shazamio>=0.6.0" || echo "[Lydra] ShazamIO optional nicht verfuegbar — AcoustID/MusicBrainz bleiben aktiv")
 
-# Essentia ist optional: Scheitert der Wheel-Install (z. B. ARM64), laeuft TonArchiv ohne Key/BPM/Spektral-Check weiter
+# Essentia ist optional: Scheitert der Wheel-Install (z. B. ARM64), laeuft Lydra ohne Key/BPM/Spektral-Check weiter
 RUN if [ "$INSTALL_ESSENTIA" = "true" ]; then \
-      pip install --no-cache-dir essentia || echo "[TonArchiv] Essentia nicht verfuegbar — Key/BPM/Spektral-Check deaktiviert"; \
+      pip install --no-cache-dir essentia || echo "[Lydra] Essentia nicht verfuegbar — Key/BPM/Spektral-Check deaktiviert"; \
     fi
 
 COPY backend/app.py /app/app.py

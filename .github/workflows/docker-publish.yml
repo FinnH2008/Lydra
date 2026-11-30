@@ -1,4 +1,4 @@
-name: Build & Publish TonArchiv Docker Image
+name: Build & Publish Lydra Docker Image
 
 on:
   push:

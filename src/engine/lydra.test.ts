@@ -562,14 +562,14 @@ test('Compilation release matcher searches exclusively compilation releases and 
   const picked = selectBestAlbumRelease('Bravo Hits 124', [bravoTrack], [REL_DISCOVERY, REL_BRAVO]);
   assert.equal(picked?.isCompilation, true);
 
-  const bundle = generateDockerBundle(DEFAULT_CONFIG, 'ghcr.io/meinuser/tonarchiv:latest');
+  const bundle = generateDockerBundle(DEFAULT_CONFIG, 'ghcr.io/meinuser/lydra:latest');
   assert.equal(bundle.length, 10);
   const compose = bundle.find((f) => f.filename === 'docker-compose.yml')!.content;
-  assert.ok(compose.includes('${TONARCHIV_IMAGE:-ghcr.io/meinuser/tonarchiv:latest}'));
+  assert.ok(compose.includes('${LYDRA_IMAGE:-ghcr.io/meinuser/lydra:latest}'));
   assert.ok(compose.includes('pull_policy: always'));
   assert.ok(compose.includes('AUTO_ANALYZE_ON_START'));
-  assert.ok(compose.includes('tonarchiv_config:/config'));
-  assert.ok(compose.includes('${TONARCHIV_PORT:-7070}:7070'));
+  assert.ok(compose.includes('lydra_config:/config'));
+  assert.ok(compose.includes('${LYDRA_PORT:-7070}:7070'));
   assert.equal(compose.includes('env_file:'), false);
   assert.equal(compose.includes('build:'), false);
   const workflow = bundle.find((f) => f.filename === '.github/workflows/docker-publish.yml')!.content;
@@ -585,8 +585,8 @@ test('Compilation release matcher searches exclusively compilation releases and 
   const npmrc = bundle.find((f) => f.filename === '.npmrc')!.content;
   assert.ok(npmrc.includes('legacy-peer-deps=true'));
   const envEx = bundle.find((f) => f.filename === '.env.example')!.content;
-  assert.ok(envEx.includes('TONARCHIV_IMAGE=ghcr.io/meinuser/tonarchiv:latest'));
-  assert.ok(envEx.includes('TONARCHIV_PORT=7070'));
+  assert.ok(envEx.includes('LYDRA_IMAGE=ghcr.io/meinuser/lydra:latest'));
+  assert.ok(envEx.includes('LYDRA_PORT=7070'));
   assert.ok(envEx.includes('AUTO_ANALYZE_ON_START=false'));
   assert.ok(envEx.includes('ACOUSTID_API_KEY='));
   assert.ok(envEx.includes('DISCOGS_TOKEN='));

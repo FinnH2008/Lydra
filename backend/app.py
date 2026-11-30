@@ -1,5 +1,5 @@
 """
-TonArchiv — Single-Container FastAPI Service & Audio-Pipeline (Port 7070)
+Lydra — Single-Container FastAPI Service & Audio-Pipeline (Port 7070)
 Plug-and-Play Container: pullen, Umgebungsvariablen eintragen, laeuft vollstaendig autonom.
 
 Features:
@@ -152,9 +152,9 @@ ENABLE_SHAZAMIO = _env_bool("ENABLE_SHAZAMIO", True)
 ACOUSTID_API_KEY = os.getenv("ACOUSTID_API_KEY", "").strip()
 DISCOGS_TOKEN = os.getenv("DISCOGS_TOKEN", "").strip()
 MUSICBRAINZ_CONTACT = (
-    os.getenv("MUSICBRAINZ_CONTACT", "").strip() or "https://github.com/tonarchiv"
+    os.getenv("MUSICBRAINZ_CONTACT", "").strip() or "https://github.com/FinnH2008/Lydra"
 )
-MB_USER_AGENT = f"TonArchiv/1.0 ({MUSICBRAINZ_CONTACT})"
+MB_USER_AGENT = f"Lydra/1.0 ({MUSICBRAINZ_CONTACT})"
 
 
 def build_server_config() -> Dict[str, Any]:
@@ -243,7 +243,7 @@ COMPANION_EXTS = {
     ".txt",
 }
 
-app = FastAPI(title="TonArchiv", version="1.2.0")
+app = FastAPI(title="Lydra", version="1.2.0")
 
 cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
@@ -543,10 +543,10 @@ def init_cache_db() -> None:
         _create_cache_tables(CACHE_DB_PATH)
     except (OSError, sqlite3.Error) as exc:
         print(
-            f"[TonArchiv] Warnung: CONFIG_DIR={CONFIG_DIR} nicht nutzbar ({exc}) — weiche auf /tmp/tonarchiv-config aus.",
+            f"[Lydra] Warnung: CONFIG_DIR={CONFIG_DIR} nicht nutzbar ({exc}) — weiche auf /tmp/lydra-config aus.",
             flush=True,
         )
-        CONFIG_DIR = Path("/tmp/tonarchiv-config")
+        CONFIG_DIR = Path("/tmp/lydra-config")
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         CACHE_DB_PATH = CONFIG_DIR / "cache.db"
         JOURNAL_PATH = CONFIG_DIR / "rollback.json"
@@ -891,7 +891,7 @@ def scan_music_directory(
             file_entries.append((root_path / fname, fname))
 
     total_files = len(file_entries)
-    print(f"[TonArchiv] Starte Dateiscan in {MUSIC_DIR} ({total_files} Dateien gefunden) ...", flush=True)
+    print(f"[Lydra] Starte Dateiscan in {MUSIC_DIR} ({total_files} Dateien gefunden) ...", flush=True)
     if progress_cb:
         progress_cb(0, total_files, f"Scanne {total_files} Dateien in {MUSIC_DIR} ...")
 
@@ -1081,7 +1081,7 @@ def scan_music_directory(
             time.sleep(0.002)
         if idx % 100 == 0 or idx == total_files:
             print(
-                f"[TonArchiv] Scan: {idx}/{total_files} Dateien ({len(tracks)} Audio, {len(companions)} Begleit, {len(leftovers)} ignoriert)",
+                f"[Lydra] Scan: {idx}/{total_files} Dateien ({len(tracks)} Audio, {len(companions)} Begleit, {len(leftovers)} ignoriert)",
                 flush=True,
             )
         if idx % 200 == 0:
@@ -2688,7 +2688,7 @@ async def _run_analyze_job(
                     if isinstance(cp_idx, int) and 0 < cp_idx < len(state.get("tracks") or []):
                         start_index = cp_idx
                         print(
-                            f"[TonArchiv] Setze gespeicherten Analyse-Fortschritt ab Track #{start_index} fort.",
+                            f"[Lydra] Setze gespeicherten Analyse-Fortschritt ab Track #{start_index} fort.",
                             flush=True,
                         )
             else:
@@ -2711,7 +2711,7 @@ async def _run_analyze_job(
             errors=[],
         )
 
-        print(f"[TonArchiv] Modus 1 (Read-Only Analyse) gestartet fuer {len(tracks)} Tracks (ab #{start_index}).", flush=True)
+        print(f"[Lydra] Modus 1 (Read-Only Analyse) gestartet fuer {len(tracks)} Tracks (ab #{start_index}).", flush=True)
 
         for idx in range(start_index, len(tracks)):
             await pause_event.wait()
@@ -2744,7 +2744,7 @@ async def _run_analyze_job(
                 snapshot = {**state, "tracks": list(tracks)}
                 await asyncio.to_thread(save_persisted_state, snapshot)
                 print(
-                    f"[TonArchiv] Analyse: {idx + 1}/{len(tracks)} Tracks (Cache-Hits: {queue_state.cacheHitCount}, Hinweise: {queue_state.errorCount})",
+                    f"[Lydra] Analyse: {idx + 1}/{len(tracks)} Tracks (Cache-Hits: {queue_state.cacheHitCount}, Hinweise: {queue_state.errorCount})",
                     flush=True,
                 )
 
@@ -2757,11 +2757,11 @@ async def _run_analyze_job(
         queue_state.status = "completed"
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
-        print(f"[TonArchiv] Modus 1 abgeschlossen ({len(tracks)} Tracks).", flush=True)
+        print(f"[Lydra] Modus 1 abgeschlossen ({len(tracks)} Tracks).", flush=True)
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Analyse-Fehler: {exc}"
-        print(f"[TonArchiv] Fehler in Modus 1: {exc}", flush=True)
+        print(f"[Lydra] Fehler in Modus 1: {exc}", flush=True)
 
 
 async def _run_retry_failed_job(
@@ -2820,7 +2820,7 @@ async def _run_retry_failed_job(
             return
 
         print(
-            f"[TonArchiv] Nachpruefung (MusicBrainz-Retry) gestartet fuer {total_targets} Tracks.",
+            f"[Lydra] Nachpruefung (MusicBrainz-Retry) gestartet fuer {total_targets} Tracks.",
             flush=True,
         )
 
@@ -2857,7 +2857,7 @@ async def _run_retry_failed_job(
                 snapshot = {**state, "tracks": list(tracks)}
                 await asyncio.to_thread(save_persisted_state, snapshot)
                 print(
-                    f"[TonArchiv] Nachpruefung: {step_idx + 1}/{total_targets} Tracks (noch offen: {queue_state.errorCount})",
+                    f"[Lydra] Nachpruefung: {step_idx + 1}/{total_targets} Tracks (noch offen: {queue_state.errorCount})",
                     flush=True,
                 )
 
@@ -2868,13 +2868,13 @@ async def _run_retry_failed_job(
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
         print(
-            f"[TonArchiv] Nachpruefung abgeschlossen ({total_targets} Tracks, verbleibende Fehler: {queue_state.errorCount}).",
+            f"[Lydra] Nachpruefung abgeschlossen ({total_targets} Tracks, verbleibende Fehler: {queue_state.errorCount}).",
             flush=True,
         )
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Nachpruefung-Fehler: {exc}"
-        print(f"[TonArchiv] Fehler in Nachpruefung: {exc}", flush=True)
+        print(f"[Lydra] Fehler in Nachpruefung: {exc}", flush=True)
 
 
 async def _startup_background_pipeline() -> None:
@@ -2885,20 +2885,20 @@ async def _startup_background_pipeline() -> None:
         persisted = await asyncio.to_thread(load_persisted_state)
         if persisted is not None:
             print(
-                f"[TonArchiv] Bestehender Stand geladen ({len(persisted.get('tracks') or [])} Tracks).",
+                f"[Lydra] Bestehender Stand geladen ({len(persisted.get('tracks') or [])} Tracks).",
                 flush=True,
             )
 
         if not AUTO_ANALYZE_ON_START:
             print(
-                "[TonArchiv] Web-UI aktiv (AUTO_ANALYZE_ON_START=false) — Scan/Modus 1 im Dashboard starten.",
+                "[Lydra] Web-UI aktiv (AUTO_ANALYZE_ON_START=false) — Scan/Modus 1 im Dashboard starten.",
                 flush=True,
             )
             return
 
         if not _path_exists_safe(MUSIC_DIR):
             print(
-                f"[TonArchiv] AUTO_ANALYZE_ON_START uebersprungen: MUSIC_DIR {MUSIC_DIR} nicht gefunden.",
+                f"[Lydra] AUTO_ANALYZE_ON_START uebersprungen: MUSIC_DIR {MUSIC_DIR} nicht gefunden.",
                 flush=True,
             )
             return
@@ -2921,7 +2921,7 @@ async def _startup_background_pipeline() -> None:
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Startup-Scan fehlgeschlagen: {exc}"
-        print(f"[TonArchiv] Startup-Hintergrundfehler: {exc}", flush=True)
+        print(f"[Lydra] Startup-Hintergrundfehler: {exc}", flush=True)
 
 
 def _execute_tag_entries(
@@ -3235,7 +3235,7 @@ async def on_startup() -> None:
     init_cache_db()
     static_ok = (STATIC_DIR / "index.html").is_file()
     print(
-        f"[TonArchiv] Bereit auf Port 7070 | Web-UI={static_ok} | MUSIC_DIR={MUSIC_DIR} (exists={_path_exists_safe(MUSIC_DIR)}) | AUTO_ANALYZE_ON_START={AUTO_ANALYZE_ON_START}",
+        f"[Lydra] Bereit auf Port 7070 | Web-UI={static_ok} | MUSIC_DIR={MUSIC_DIR} (exists={_path_exists_safe(MUSIC_DIR)}) | AUTO_ANALYZE_ON_START={AUTO_ANALYZE_ON_START}",
         flush=True,
     )
     active_task = asyncio.create_task(_startup_background_pipeline())
@@ -3491,7 +3491,7 @@ async def _run_retag_audio_id_job(
             return
 
         print(
-            f"[TonArchiv] Audio-ID Nach-Taggen gestartet (Scope={scope}, Tracks={total_targets}, AcoustID={bool(ACOUSTID_API_KEY)}, ShazamIO={SHAZAMIO_AVAILABLE}).",
+            f"[Lydra] Audio-ID Nach-Taggen gestartet (Scope={scope}, Tracks={total_targets}, AcoustID={bool(ACOUSTID_API_KEY)}, ShazamIO={SHAZAMIO_AVAILABLE}).",
             flush=True,
         )
 
@@ -3528,7 +3528,7 @@ async def _run_retag_audio_id_job(
                 snapshot = {**state, "tracks": list(tracks)}
                 await asyncio.to_thread(save_persisted_state, snapshot)
                 print(
-                    f"[TonArchiv] Audio-ID Nach-Taggen: {step_idx + 1}/{total_targets} Tracks.",
+                    f"[Lydra] Audio-ID Nach-Taggen: {step_idx + 1}/{total_targets} Tracks.",
                     flush=True,
                 )
 
@@ -3539,13 +3539,13 @@ async def _run_retag_audio_id_job(
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
         print(
-            f"[TonArchiv] Audio-ID Nach-Taggen abgeschlossen ({total_targets} Tracks geprueft).",
+            f"[Lydra] Audio-ID Nach-Taggen abgeschlossen ({total_targets} Tracks geprueft).",
             flush=True,
         )
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Musik-ID-Fehler: {exc}"
-        print(f"[TonArchiv] Fehler bei Audio-ID Nach-Taggen: {exc}", flush=True)
+        print(f"[Lydra] Fehler bei Audio-ID Nach-Taggen: {exc}", flush=True)
 
 
 @app.post("/api/mode/retag-audio-id")
@@ -3610,7 +3610,7 @@ async def _run_tag_job(
             checkpointIndex=0,
             errors=[],
         )
-        print(f"[TonArchiv] Modus 2 (Taggen) gestartet fuer {total} Tracks.", flush=True)
+        print(f"[Lydra] Modus 2 (Taggen) gestartet fuer {total} Tracks.", flush=True)
 
         def _on_tag_progress(done: int, tot: int, label: str, ok: bool) -> None:
             queue_state.processedCount = done
@@ -3632,7 +3632,7 @@ async def _run_tag_job(
                 if len(queue_state.errors) > 25:
                     queue_state.errors = queue_state.errors[-25:]
             if done % 50 == 0 or done == tot:
-                print(f"[TonArchiv] Modus 2 (Taggen): {done}/{tot} Tracks.", flush=True)
+                print(f"[Lydra] Modus 2 (Taggen): {done}/{tot} Tracks.", flush=True)
 
         tagged, skipped = await asyncio.to_thread(
             _execute_tag_entries, target_tracks, cfg, "tag", _on_tag_progress
@@ -3657,13 +3657,13 @@ async def _run_tag_job(
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
         print(
-            f"[TonArchiv] Modus 2 abgeschlossen (getaggt: {tagged}, uebersprungen: {skipped}).",
+            f"[Lydra] Modus 2 abgeschlossen (getaggt: {tagged}, uebersprungen: {skipped}).",
             flush=True,
         )
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Tagging-Fehler: {exc}"
-        print(f"[TonArchiv] Fehler in Modus 2: {exc}", flush=True)
+        print(f"[Lydra] Fehler in Modus 2: {exc}", flush=True)
 
 
 @app.post("/api/mode/tag")
@@ -3715,7 +3715,7 @@ async def _run_move_job(
             checkpointIndex=0,
             errors=[],
         )
-        print(f"[TonArchiv] Modus 3 (Atomares Verschieben) gestartet fuer {total} Dateien.", flush=True)
+        print(f"[Lydra] Modus 3 (Atomares Verschieben) gestartet fuer {total} Dateien.", flush=True)
 
         def _on_move_progress(done: int, tot: int, label: str, ok: bool) -> None:
             queue_state.processedCount = done
@@ -3737,7 +3737,7 @@ async def _run_move_job(
                 if len(queue_state.errors) > 25:
                     queue_state.errors = queue_state.errors[-25:]
             if done % 100 == 0 or done == tot:
-                print(f"[TonArchiv] Modus 3 (Verschieben): {done}/{tot} Dateien.", flush=True)
+                print(f"[Lydra] Modus 3 (Verschieben): {done}/{tot} Dateien.", flush=True)
 
         moved, removed_dirs, actual_track_moves = await asyncio.to_thread(
             _execute_move_entries, moves, companion_moves, cfg, "move", _on_move_progress
@@ -3767,13 +3767,13 @@ async def _run_move_job(
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
         print(
-            f"[TonArchiv] Modus 3 abgeschlossen (verschoben: {moved}, leere Ordner entfernt: {len(removed_dirs)}).",
+            f"[Lydra] Modus 3 abgeschlossen (verschoben: {moved}, leere Ordner entfernt: {len(removed_dirs)}).",
             flush=True,
         )
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Verschiebe-Fehler: {exc}"
-        print(f"[TonArchiv] Fehler in Modus 3: {exc}", flush=True)
+        print(f"[Lydra] Fehler in Modus 3: {exc}", flush=True)
 
 
 @app.post("/api/mode/move")
@@ -3871,13 +3871,13 @@ async def _run_rerun_job(
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
         print(
-            f"[TonArchiv] Gezielter Re-Run abgeschlossen (getaggt: {tagged}, uebersprungen: {skipped}, verschoben: {moved}, leere Ordner: {len(removed_dirs)}).",
+            f"[Lydra] Gezielter Re-Run abgeschlossen (getaggt: {tagged}, uebersprungen: {skipped}, verschoben: {moved}, leere Ordner: {len(removed_dirs)}).",
             flush=True,
         )
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Re-Run-Fehler: {exc}"
-        print(f"[TonArchiv] Fehler im Re-Run: {exc}", flush=True)
+        print(f"[Lydra] Fehler im Re-Run: {exc}", flush=True)
 
 
 @app.post("/api/mode/rerun")
