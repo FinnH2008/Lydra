@@ -6,6 +6,7 @@ import {
   Package,
   SlidersHorizontal,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import React from 'react';
@@ -30,6 +31,7 @@ interface SidebarProps {
   musicDir: string;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  onOpenViewSelector?: () => void;
 }
 
 const NAV_ITEMS: Array<{
@@ -52,6 +54,7 @@ export function Sidebar({
   musicDir,
   mobileOpen,
   onCloseMobile,
+  onOpenViewSelector,
 }: SidebarProps) {
   const renderCount = (id: NavSectionId) => {
     if (id === 'library' && counts.tracks > 0) {
@@ -128,15 +131,33 @@ export function Sidebar({
         })}
       </nav>
 
-      <div className="border-t border-[#1F2737] px-5 py-4 space-y-1 text-xs">
-        <div className="text-slate-500">Musikordner</div>
-        <div className="font-mono text-slate-300 truncate" title={musicDir}>
-          {musicDir}
-        </div>
-        {counts.pendingReRun > 0 && (
-          <div className="pt-1.5 text-emerald-400 font-mono tabular-nums">
-            {counts.pendingReRun} Track(s) bereit zum Schreiben
+      <div className="border-t border-[#1F2737] px-4 py-4 space-y-3 text-xs">
+        <div className="px-1 space-y-1">
+          <div className="text-slate-500">Musikordner</div>
+          <div className="font-mono text-slate-300 truncate" title={musicDir}>
+            {musicDir}
           </div>
+          {counts.pendingReRun > 0 && (
+            <div className="pt-1 text-emerald-400 font-mono tabular-nums">
+              {counts.pendingReRun} Track(s) bereit zum Schreiben
+            </div>
+          )}
+        </div>
+        {onOpenViewSelector && (
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onOpenViewSelector();
+            }}
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#131822] border border-[#1F2737] hover:border-sky-400/40 hover:text-sky-300 text-slate-300 font-medium text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Wand2 className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">Ansicht wechseln</span>
+            </span>
+            <span className="text-[11px] text-slate-500 shrink-0">Compact</span>
+          </button>
         )}
       </div>
     </div>

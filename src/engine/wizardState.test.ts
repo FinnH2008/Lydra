@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { evaluateLibraryPlan } from './classifierAndPlanner';
+import { DEFAULT_CONFIG } from '../types/tonarchiv';
+import {
+  computeWizardProgress,
+  createDemoLibrarySample,
+  getStepTransitionDirection,
+  getWizardStepIndex,
+  resolveInitialViewMode,
+  WIZARD_STEPS,
+} from './wizardState';
+
+test('resolveInitialViewMode defaults to selector and honors query params', () => {
+  assert.equal(resolveInitialViewMode(''), 'selector');
+  assert.equal(resolveInitialViewMode('?foo=bar'), 'selector');
+  assert.equal(resolveInitialViewMode('?autostart=1'), 'advanced');
+  assert.equal(resolveInitialViewMode('?autostart=true'), 'advanced');
+  assert.equal(resolveInitialViewMode('?view=compact'), 'compact');
+  assert.equal(resolveInitialViewMode('?view=advanced'), 'advanced');
+  assert.equal(resolveInitialViewMode('?view=compact&autostart=1'), 'compact');
+});
+
+test('wizard step ordering and transition direction work symmetrically', () => {
+  assert.equal(WIZARD_STEPS.length, 5);
+  assert.equal(getWizardStepIndex('source'), 0);
+  assert.equal(getWizardStepIndex('sort'), 4);
+  assert.equal(getStepTransitionDirection('source', 'analyze'), 1);
+  assert.equal(getStepTransitionDirection('review', 'sort'), 1);
+  assert.equal(getStepTransitionDirection('sort', 'review'), -1);
+  assert.equal(getStepTransitionDirection('analyze', 'source'), -1);
+});
+
+test('computeWizardProgress blocks advancing from source when no tracks are loaded', () => {
+  const progress = computeWizardProgress({
+    currentStep: 'source',
+    tracksCount: 0,
+    mode1Completed: false,
+    mode2Completed: false,
+    mode3Completed: false,
+    openArtistConflicts: 0,
+    duplicateGroupCount: 0,
+    reviewCount: 0,
+    queueRunningOrPaused: false,
+    backendConnected: false,
+  });
+
+  assert.equal(progress.canGoNext, false);
+  assert.equal(progress.canGoPrev, false);
+  assert.ok(progress.nextBlockedReason);
+  assert.equal(progress.stepStates.source, 'current');
+  assert.equal(progress.stepStates.analyze, 'locked');
+  assert.equal(progress.canNavigateTo.analyze, false);
+  assert.equal(progress.completionPercent, 0);
+});
+
+test('computeWizardProgress unlocks steps once tracks are loaded and flags open conflicts', () => {
+  const progress = computeWizardProgress({
+    currentStep: 'analyze',
+    tracksCount: 6,
+    mode1Completed: true,
+    mode2Completed: false,
+    mode3Completed: false,
+    openArtistConflicts: 1,
+    duplicateGroupCount: 1,
+    reviewCount: 1,
+    queueRunningOrPaused: false,
+    backendConnected: true,
+  });
+
+  assert.equal(progress.canGoPrev, true);
+  assert.equal(progress.canGoNext, true);
+  assert.equal(progress.prevStep, 'source');
+  assert.equal(progress.nextStep, 'review');
+  assert.equal(progress.stepStates.source, 'completed');
+  assert.equal(progress.stepStates.analyze, 'current');
+  assert.equal(progress.stepStates.review, 'attention');
+  assert.equal(progress.completionPercent, 40);
+});
+
+test('computeWizardProgress blocks navigation while queue is actively running', () => {
+  const progress = computeWizardProgress({
+    currentStep: 'tag',
+    tracksCount: 10,
+    mode1Completed: true,
+    mode2Completed: false,
+    mode3Completed: false,
+    openArtistConflicts: 0,
+    duplicateGroupCount: 0,
+    reviewCount: 0,
+    queueRunningOrPaused: true,
+    backendConnected: true,
+  });
+
+  assert.equal(progress.canGoNext, false);
+  assert.equal(progress.canGoPrev, false);
+  assert.ok(progress.nextBlockedReason);
+});
+
+test('createDemoLibrarySample exercises lossless, lossy, remix, duplicate, artist conflict, and review rules', () => {
+  const sample = createDemoLibrarySample();
+  assert.equal(sample.tracks.length, 6);
+
+  const plan = evaluateLibraryPlan(
+    sample.tracks,
+    sample.companions,
+    sample.leftovers,
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  assert.ok(plan.report.losslessCount >= 2, 'should contain FLAC and ALAC lossless tracks');
+  assert.ok(plan.report.djRemixCount >= 1, 'should detect DJ remix');
+  assert.ok(plan.report.duplicateGroupCount >= 1, 'should detect duplicate Get Lucky pair');
+  assert.ok(plan.report.openArtistConflictCount >= 1, 'should detect The Weeknd vs The Weekend conflict');
+  assert.ok(
+    plan.report.reviewLosslessCount + plan.report.reviewLossyCount >= 1,
+    'should route unmatched unknown rip to review'
+  );
+});

@@ -1,6 +1,8 @@
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArtistDedupeView } from './components/ArtistDedupeView';
 import { BackupConfirmModal } from './components/BackupConfirmModal';
+import { CompactWizardView } from './components/CompactWizardView';
 import { DockerExportView } from './components/DockerExportView';
 import { DuplicatesView } from './components/DuplicatesView';
 import { LibraryFilterId, LibraryView } from './components/LibraryView';
@@ -9,6 +11,7 @@ import { RulesAndFoldersView } from './components/RulesAndFoldersView';
 import { NavSectionId, Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { TrackInspectorDrawer } from './components/TrackInspectorDrawer';
+import { ViewSelectorScreen } from './components/ViewSelectorScreen';
 import {
   fetchBackendHealth,
   fetchBackendQueue,
@@ -27,6 +30,11 @@ import {
   runLiveLookupForTrack,
   scanLocalFileList,
 } from './engine/localFolderScanner';
+import {
+  AppViewMode,
+  createDemoLibrarySample,
+  resolveInitialViewMode,
+} from './engine/wizardState';
 import {
   ArtistClusterStatus,
   AudioTrack,
@@ -76,6 +84,9 @@ const INITIAL_CACHE: SqliteCacheState = {
 };
 
 export default function App() {
+  const [viewMode, setViewMode] = useState<AppViewMode>(() =>
+    typeof window !== 'undefined' ? resolveInitialViewMode(window.location.search) : 'selector'
+  );
   const [activeSection, setActiveSection] = useState<NavSectionId>('library');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -400,6 +411,26 @@ export default function App() {
     },
     [revokeCoverUrls, showToast]
   );
+
+  const handleLoadDemoSample = useCallback(() => {
+    abortRunRef.current = true;
+    revokeCoverUrls();
+    const sample = createDemoLibrarySample();
+    setTracks(sample.tracks);
+    setCompanions(sample.companions);
+    setLeftovers(sample.leftovers);
+    setActiveSourceLabel(sample.rootFolderName);
+    setMode1Completed(false);
+    setMode2Completed(false);
+    setMode3Completed(false);
+    setQueue(INITIAL_QUEUE);
+    setJournal(INITIAL_JOURNAL);
+    setArtistOverrides({ decisions: {}, renamedCanonical: {} });
+    setDuplicateOverrides({ decisions: {}, selectedOriginals: {} });
+    showToast(
+      `Beispiel-Ordner mit ${sample.tracks.length} Tracks geladen (FLAC, ALAC, MP3, DJ-Remix, Duplikat & Konflikt).`
+    );
+  }, [revokeCoverUrls, showToast]);
 
   const handleClearLoadedLibrary = useCallback(() => {
     abortRunRef.current = true;
@@ -1248,22 +1279,108 @@ export default function App() {
   }, [evaluation.trackPlans]);
 
   return (
-    <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex">
-      <Sidebar
-        activeSection={activeSection}
-        onSelectSection={setActiveSection}
-        counts={{
-          tracks: tracks.length,
-          duplicates: evaluation.report.duplicateGroupCount,
-          openArtistConflicts: evaluation.report.openArtistConflictCount,
-          pendingReRun: pendingReRunTracks.length,
-        }}
-        musicDir={activeSourceLabel || config.hostMusicDir}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-      />
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-[#0B0E14] text-slate-100">
+        <AnimatePresence mode="wait">
+          {viewMode === 'selector' && (
+            <motion.div
+              key="view-selector"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, scale: 0.985 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <ViewSelectorScreen
+                onSelectCompact={() => setViewMode('compact')}
+                onSelectAdvanced={() => setViewMode('advanced')}
+                backendConnected={backendConnected}
+                tracksCount={tracks.length}
+                activeSourceLabel={activeSourceLabel}
+              />
+            </motion.div>
+          )}
 
-      <div className="flex-1 min-w-0 flex flex-col">
+          {viewMode === 'compact' && (
+            <motion.div
+              key="view-compact"
+              initial={{ opacity: 0, scale: 0.99 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.985 }}
+              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <CompactWizardView
+                tracks={tracks}
+                trackPlans={evaluation.trackPlans}
+                companions={evaluation.evaluatedCompanions}
+                report={evaluation.report}
+                artistClusters={evaluation.artistClusters}
+                duplicateGroups={evaluation.duplicateGroups}
+                config={config}
+                mode1Completed={mode1Completed}
+                mode2Completed={mode2Completed}
+                mode3Completed={mode3Completed}
+                nextAction={nextModeAction}
+                queue={queue}
+                journal={journal}
+                backendConnected={backendConnected}
+                backendUrl={backendUrl}
+                backendChecking={backendChecking}
+                importingFiles={importingFiles}
+                importProgressLabel={importProgressLabel}
+                activeSourceLabel={activeSourceLabel}
+                tracksToTagCount={tracksToTagInMode2}
+                pendingReRunCount={pendingReRunTracks.length}
+                onBackendUrlChange={setBackendUrl}
+                onCheckBackend={() => void checkAndLoadBackend(backendUrl, false)}
+                onRescanBackend={() => void handleRescanBackend()}
+                onImportLocalFiles={(files) => void handleImportLocalFiles(files)}
+                onLoadDemoSample={handleLoadDemoSample}
+                onClearLoadedLibrary={handleClearLoadedLibrary}
+                onChangeConfig={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
+                onStartPrimaryAction={() => void handleTriggerPrimaryAction()}
+                onPauseQueue={handlePauseQueue}
+                onResumeQueue={handleResumeQueue}
+                onRetryFailedLookups={(opts) => void handleRetryFailedLookups(opts)}
+                onRetagWithAudioId={(opts) => void handleRetagWithAudioId(opts)}
+                onSetClusterDecision={handleSetClusterDecision}
+                onResolveAllFuzzy={handleResolveAllFuzzy}
+                onSetDuplicateDecision={handleSetDuplicateDecision}
+                onConfirmAllDuplicateRecommendations={handleConfirmAllDuplicateRecommendations}
+                onKeepAllDuplicates={handleKeepAllDuplicates}
+                onSelectTrack={handleSelectTrack}
+                onRollbackJournal={() => void handleRollbackJournal()}
+                onCleanupEmptyDirs={() => void handleCleanupEmptyDirs()}
+                onSwitchToAdvanced={() => setViewMode('advanced')}
+                onBackToSelector={() => setViewMode('selector')}
+              />
+            </motion.div>
+          )}
+
+          {viewMode === 'advanced' && (
+            <motion.div
+              key="view-advanced"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              className="min-h-screen flex"
+            >
+              <Sidebar
+                activeSection={activeSection}
+                onSelectSection={setActiveSection}
+                counts={{
+                  tracks: tracks.length,
+                  duplicates: evaluation.report.duplicateGroupCount,
+                  openArtistConflicts: evaluation.report.openArtistConflictCount,
+                  pendingReRun: pendingReRunTracks.length,
+                }}
+                musicDir={activeSourceLabel || config.hostMusicDir}
+                mobileOpen={mobileMenuOpen}
+                onCloseMobile={() => setMobileMenuOpen(false)}
+                onOpenViewSelector={() => setViewMode('selector')}
+              />
+
+              <div className="flex-1 min-w-0 flex flex-col">
         <TopBar
           activeSection={activeSection}
           nextAction={nextModeAction}
@@ -1363,54 +1480,58 @@ export default function App() {
           {activeSection === 'docker' && <DockerExportView config={config} />}
         </main>
       </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* Track Inspector Drawer */}
-      <TrackInspectorDrawer
-        track={selectedTrack}
-        plan={selectedTrackPlan}
-        config={config}
-        queueBusy={queue.status === 'running' || queue.status === 'paused'}
-        onClose={() => setSelectedTrackId(null)}
-        onSelectSource={handleSelectSource}
-        onUpdateLyrics={handleUpdateLyrics}
-        onApplyManualReviewAssignment={handleApplyManualReviewAssignment}
-        onRetryTrackLookup={(trackId) => void handleRetryFailedLookups({ trackIds: [trackId] })}
-        onRetagTrackWithAudioId={
-          backendConnected
-            ? (trackId) => void handleRetagWithAudioId({ scope: 'selected', trackIds: [trackId] })
-            : undefined
-        }
-      />
+        {/* Track Inspector Drawer (works in both Compact and Advanced views) */}
+        <TrackInspectorDrawer
+          track={selectedTrack}
+          plan={selectedTrackPlan}
+          config={config}
+          queueBusy={queue.status === 'running' || queue.status === 'paused'}
+          onClose={() => setSelectedTrackId(null)}
+          onSelectSource={handleSelectSource}
+          onUpdateLyrics={handleUpdateLyrics}
+          onApplyManualReviewAssignment={handleApplyManualReviewAssignment}
+          onRetryTrackLookup={(trackId) => void handleRetryFailedLookups({ trackIds: [trackId] })}
+          onRetagTrackWithAudioId={
+            backendConnected
+              ? (trackId) => void handleRetagWithAudioId({ scope: 'selected', trackIds: [trackId] })
+              : undefined
+          }
+        />
 
-      {/* Mandatory Backup Confirmation Modal before Mode 2 */}
-      <BackupConfirmModal
-        open={backupModalOpen}
-        hostMusicDir={config.hostMusicDir}
-        tracksToTagCount={
-          pendingModeAfterBackup === 'rerun' ? pendingReRunTracks.length : tracksToTagInMode2
-        }
-        skippedConflictCount={
-          pendingModeAfterBackup === 'rerun'
-            ? 0
-            : evaluation.report.skippedInMode2ArtistConflictCount
-        }
-        onCancel={() => {
-          setBackupModalOpen(false);
-          setPendingModeAfterBackup(null);
-        }}
-        onConfirm={() => void handleConfirmBackupModal()}
-      />
+        {/* Mandatory Backup Confirmation Modal before Mode 2 */}
+        <BackupConfirmModal
+          open={backupModalOpen}
+          hostMusicDir={config.hostMusicDir}
+          tracksToTagCount={
+            pendingModeAfterBackup === 'rerun' ? pendingReRunTracks.length : tracksToTagInMode2
+          }
+          skippedConflictCount={
+            pendingModeAfterBackup === 'rerun'
+              ? 0
+              : evaluation.report.skippedInMode2ArtistConflictCount
+          }
+          onCancel={() => {
+            setBackupModalOpen(false);
+            setPendingModeAfterBackup(null);
+          }}
+          onConfirm={() => void handleConfirmBackupModal()}
+        />
 
-      {/* Subtle Toast Notification */}
-      {toastMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed bottom-18 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-50 sm:max-w-md bg-[#19202D] border border-sky-400/35 text-slate-100 px-4 py-3 rounded-xl text-xs shadow-xl"
-        >
-          {toastMessage}
-        </div>
-      )}
-    </div>
+        {/* Subtle Toast Notification (positioned cleanly above Wizard dock & mobile nav) */}
+        {toastMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed bottom-24 left-4 right-4 sm:left-auto sm:right-6 z-50 sm:max-w-md bg-[#19202D] border border-sky-400/35 text-slate-100 px-4 py-3 rounded-xl text-xs shadow-xl"
+          >
+            {toastMessage}
+          </div>
+        )}
+      </div>
+    </MotionConfig>
   );
 }
