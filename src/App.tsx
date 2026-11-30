@@ -1248,7 +1248,7 @@ export default function App() {
   }, [evaluation.trackPlans]);
 
   return (
-    <div className="min-h-screen bg-[#0F172A] text-slate-100 flex">
+    <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex">
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
@@ -1271,7 +1271,7 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 
-        <main className="flex-1 px-4 lg:px-8 pt-5 pb-20 lg:py-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-5 pb-20 lg:py-7 max-w-[1440px] w-full mx-auto">
           {activeSection === 'library' && (
             <LibraryView
               tracks={tracks}
@@ -1406,7 +1406,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-18 lg:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 sm:max-w-md bg-[#1B263B] border border-sky-400/40 text-slate-100 px-4 py-3 rounded-md text-xs shadow-lg"
+          className="pointer-events-none fixed bottom-18 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-50 sm:max-w-md bg-[#19202D] border border-sky-400/35 text-slate-100 px-4 py-3 rounded-xl text-xs shadow-xl"
         >
           {toastMessage}
         </div>

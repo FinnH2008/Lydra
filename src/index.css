@@ -5,18 +5,19 @@
   --font-sans: "Public Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-studio-bg: #0f172a;
-  --color-studio-surface: #151e2e;
-  --color-studio-elevated: #1b263b;
-  --color-studio-border: #243044;
+  --color-studio-bg: #0b0e14;
+  --color-studio-sidebar: #0f141d;
+  --color-studio-surface: #131822;
+  --color-studio-elevated: #19202d;
+  --color-studio-border: #1f2737;
   --color-studio-accent: #38bdf8;
 }
 
 :root {
   color-scheme: dark;
-  --background: #0f172a;
-  --surface: #151e2e;
-  --border: #243044;
+  --background: #0b0e14;
+  --surface: #131822;
+  --border: #1f2737;
   --primary: #38bdf8;
 }
 
@@ -25,6 +26,8 @@ body {
   background-color: var(--background);
   color: #f1f5f9;
   letter-spacing: 0.005em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 h1,
@@ -37,6 +40,15 @@ h4 {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle horizontal scrollbar hiding for mobile segmented filter strip */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

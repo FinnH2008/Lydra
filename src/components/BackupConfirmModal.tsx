@@ -44,8 +44,8 @@ export function BackupConfirmModal({
       aria-labelledby="backup-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80"
     >
-      <div className="w-full max-w-xl bg-[#151E2E] border border-[#243044] rounded-lg overflow-hidden">
-        <div className="flex items-start justify-between gap-4 px-6 py-5 border-b border-[#243044]">
+      <div className="w-full max-w-xl bg-[#131822] border border-[#1F2737] rounded-lg overflow-hidden">
+        <div className="flex items-start justify-between gap-4 px-6 py-5 border-b border-[#1F2737]">
           <div className="flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0" />
             <h2 id="backup-modal-title" className="font-display text-lg font-semibold text-slate-100">
@@ -69,7 +69,7 @@ export function BackupConfirmModal({
             <span className="font-mono text-slate-100">{hostMusicDir}</span>.
           </p>
 
-          <div className="bg-[#0F172A] border border-[#243044] rounded-md p-4 space-y-2 text-xs text-slate-300">
+          <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-4 space-y-2 text-xs text-slate-300">
             <div className="flex items-center justify-between gap-4">
               <span className="text-slate-400">Tracks für Tagging vorgesehen</span>
               <span className="font-mono tabular-nums text-slate-100">{tracksToTagCount}</span>
@@ -97,7 +97,7 @@ export function BackupConfirmModal({
               type="checkbox"
               checked={checked}
               onChange={(e) => setChecked(e.target.checked)}
-              className="mt-1 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+              className="mt-1 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
             />
             <span className="text-sm text-slate-100">
               Ich bestätige, dass ein Backup oder Snapshot der Bibliothek vorhanden ist und Modus 2
@@ -106,7 +106,7 @@ export function BackupConfirmModal({
           </label>
         </div>
 
-        <div className="px-6 py-4 bg-[#111927] border-t border-[#243044] flex items-center justify-end gap-3">
+        <div className="px-6 py-4 bg-[#0F141D] border-t border-[#1F2737] flex items-center justify-end gap-3">
           <button
             type="button"
             onClick={onCancel}

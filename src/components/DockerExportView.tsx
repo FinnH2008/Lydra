@@ -62,7 +62,7 @@ export function DockerExportView({ config }: DockerExportViewProps) {
 
   return (
     <div className="space-y-5">
-      <div className="bg-[#151E2E] border border-[#243044] rounded-lg p-4 sm:p-5 space-y-4">
+      <div className="bg-[#131822] border border-[#1F2737] rounded-lg p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="font-display text-base font-semibold text-slate-100">
@@ -88,7 +88,7 @@ export function DockerExportView({ config }: DockerExportViewProps) {
           </button>
         </div>
 
-        <div className="pt-3 border-t border-[#243044] flex flex-col sm:flex-row sm:items-end gap-3">
+        <div className="pt-3 border-t border-[#1F2737] flex flex-col sm:flex-row sm:items-end gap-3">
           <label className="flex-1 min-w-0 space-y-1">
             <span className="block text-xs font-medium text-slate-300">
               Dein GitHub-Repository (für das fertige GHCR Pull-Image)
@@ -98,10 +98,10 @@ export function DockerExportView({ config }: DockerExportViewProps) {
               value={repoSlug}
               onChange={(e) => setRepoSlug(e.target.value)}
               placeholder="benutzername/tonarchiv"
-              className="w-full min-h-[44px] px-3 py-2 rounded-md bg-[#0F172A] border border-[#243044] font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+              className="w-full min-h-[44px] px-3 py-2 rounded-md bg-[#0B0E14] border border-[#1F2737] font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
             />
           </label>
-          <div className="sm:max-w-sm rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2.5">
+          <div className="sm:max-w-sm rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2.5">
             <div className="text-[11px] text-slate-400">Generierte Pull-Image-URL</div>
             <div className="font-mono text-xs text-sky-300 truncate">{imageRef}</div>
           </div>
@@ -109,8 +109,8 @@ export function DockerExportView({ config }: DockerExportViewProps) {
       </div>
 
       {/* File Tabs + Code Viewer */}
-      <div className="bg-[#151E2E] border border-[#243044] rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#243044] bg-[#111927] flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-[#131822] border border-[#1F2737] rounded-lg overflow-hidden">
+        <div className="px-4 py-3 border-b border-[#1F2737] bg-[#0F141D] flex flex-wrap items-center justify-between gap-3">
           <div role="tablist" aria-label="Generierte Docker-Dateien" className="flex flex-wrap gap-1">
             {files.map((file) => {
               const selected = file.filename === activeFile.filename;
@@ -137,7 +137,7 @@ export function DockerExportView({ config }: DockerExportViewProps) {
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#243044] bg-[#0F172A] text-xs text-slate-200 hover:border-sky-400 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#1F2737] bg-[#0B0E14] text-xs text-slate-200 hover:border-sky-400 whitespace-nowrap"
           >
             {copiedFile === activeFile.filename ? (
               <>
@@ -153,11 +153,11 @@ export function DockerExportView({ config }: DockerExportViewProps) {
           </button>
         </div>
 
-        <div className="px-5 py-2.5 border-b border-[#243044] text-xs text-slate-400">
+        <div className="px-5 py-2.5 border-b border-[#1F2737] text-xs text-slate-400">
           {activeFile.description}
         </div>
 
-        <pre className="p-5 bg-[#0F172A] text-slate-200 font-mono text-xs leading-relaxed overflow-x-auto max-h-[600px] overflow-y-auto">
+        <pre className="p-5 bg-[#0B0E14] text-slate-200 font-mono text-xs leading-relaxed overflow-x-auto max-h-[600px] overflow-y-auto">
           <code>{activeFile.content}</code>
         </pre>
       </div>

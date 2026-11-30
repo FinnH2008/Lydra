@@ -43,7 +43,7 @@ export function RulesAndFoldersView({
       {/* Left Column: Rules & Controls */}
       <div className="xl:col-span-7 space-y-6">
         {/* Volume Mount & Permissions */}
-        <section className="bg-[#151E2E] border border-[#243044] rounded-lg p-5 space-y-4">
+        <section className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 space-y-4">
           <div>
             <h2 className="font-display text-sm font-semibold text-slate-100">
               Einzelordner-Mount &amp; Dateirechte (PUID / PGID)
@@ -64,7 +64,7 @@ export function RulesAndFoldersView({
                 type="text"
                 value={config.hostMusicDir}
                 onChange={(e) => onChangeConfig({ hostMusicDir: e.target.value })}
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
               />
             </div>
 
@@ -79,7 +79,7 @@ export function RulesAndFoldersView({
                 onChange={(e) =>
                   onChangeConfig({ puid: Math.max(0, Number(e.target.value) || 0) })
                 }
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 font-mono text-xs tabular-nums text-slate-100 focus:outline-none focus:border-sky-400"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 font-mono text-xs tabular-nums text-slate-100 focus:outline-none focus:border-sky-400"
               />
             </div>
 
@@ -94,14 +94,14 @@ export function RulesAndFoldersView({
                 onChange={(e) =>
                   onChangeConfig({ pgid: Math.max(0, Number(e.target.value) || 0) })
                 }
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 font-mono text-xs tabular-nums text-slate-100 focus:outline-none focus:border-sky-400"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 font-mono text-xs tabular-nums text-slate-100 focus:outline-none focus:border-sky-400"
               />
             </div>
           </div>
         </section>
 
         {/* Quality Gate, DJ-Remixes & _Review */}
-        <section className="bg-[#151E2E] border border-[#243044] rounded-lg p-5 space-y-5">
+        <section className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 space-y-5">
           <div>
             <h2 className="font-display text-sm font-semibold text-slate-100">
               Codec-Qualitätsfilter, DJ-Remixes &amp; _Review-Ablage
@@ -121,7 +121,7 @@ export function RulesAndFoldersView({
                 id="bitrate-gate"
                 value={config.minLossyBitrateKbps}
                 onChange={(e) => onChangeConfig({ minLossyBitrateKbps: Number(e.target.value) })}
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-400"
               >
                 <option value={192}>192 kbps</option>
                 <option value={256}>256 kbps (Empfohlen)</option>
@@ -139,7 +139,7 @@ export function RulesAndFoldersView({
                 onChange={(e) =>
                   onChangeConfig({ keyFormat: e.target.value as PipelineConfig['keyFormat'] })
                 }
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
               >
                 <option value="both">Kombiniert (8A · A min)</option>
                 <option value="camelot">Nur Camelot (8A)</option>
@@ -149,7 +149,7 @@ export function RulesAndFoldersView({
           </div>
 
           {/* DJ-Remixes Target Structure Option A vs Option B */}
-          <div className="space-y-2 pt-2 border-t border-[#243044]">
+          <div className="space-y-2 pt-2 border-t border-[#1F2737]">
             <div className="text-xs font-medium text-slate-200">
               Zielstruktur für DJ-Remixes (dauerhafter Bereich)
             </div>
@@ -160,7 +160,7 @@ export function RulesAndFoldersView({
                 className={`p-3.5 rounded-md border text-left transition-colors ${
                   config.djRemixLayout === 'root_folder'
                     ? 'border-sky-400 bg-sky-400/10'
-                    : 'border-[#243044] bg-[#0F172A] hover:border-slate-600'
+                    : 'border-[#1F2737] bg-[#0B0E14] hover:border-slate-600'
                 }`}
               >
                 <div className="text-xs font-semibold text-slate-100">
@@ -177,7 +177,7 @@ export function RulesAndFoldersView({
                 className={`p-3.5 rounded-md border text-left transition-colors ${
                   config.djRemixLayout === 'split_by_quality'
                     ? 'border-sky-400 bg-sky-400/10'
-                    : 'border-[#243044] bg-[#0F172A] hover:border-slate-600'
+                    : 'border-[#1F2737] bg-[#0B0E14] hover:border-slate-600'
                 }`}
               >
                 <div className="text-xs font-semibold text-slate-100">
@@ -190,13 +190,13 @@ export function RulesAndFoldersView({
             </div>
           </div>
 
-          <div className="space-y-3 pt-2 border-t border-[#243044] text-xs">
+          <div className="space-y-3 pt-2 border-t border-[#1F2737] text-xs">
             <label className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={config.enrichRemixEmptyFields}
                 onChange={(e) => onChangeConfig({ enrichRemixEmptyFields: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span>
                 <strong className="text-slate-100">Remixes: Key/BPM/Cover ergänzen</strong>
@@ -212,7 +212,7 @@ export function RulesAndFoldersView({
                 type="checkbox"
                 checked={config.separateLowQualityLossy}
                 onChange={(e) => onChangeConfig({ separateLowQualityLossy: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span>
                 <strong className="text-slate-100">
@@ -229,7 +229,7 @@ export function RulesAndFoldersView({
                 type="checkbox"
                 checked={config.keepReviewTracksInPlace}
                 onChange={(e) => onChangeConfig({ keepReviewTracksInPlace: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span>
                 <strong className="text-slate-100">
@@ -247,7 +247,7 @@ export function RulesAndFoldersView({
         </section>
 
         {/* Cover, Lyrics, WAV & SMB Sanitizing */}
-        <section className="bg-[#151E2E] border border-[#243044] rounded-lg p-5 space-y-4 text-xs">
+        <section className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 space-y-4 text-xs">
           <h2 className="font-display text-sm font-semibold text-slate-100">
             Cover, Songtexte, WAV-Schutz &amp; SMB-Sanitizing
           </h2>
@@ -263,7 +263,7 @@ export function RulesAndFoldersView({
                 onChange={(e) =>
                   onChangeConfig({ coverMaxSize: Number(e.target.value) as 600 | 1000 | 1400 })
                 }
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 font-mono text-xs text-slate-100"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 font-mono text-xs text-slate-100"
               >
                 <option value={600}>600 × 600 px</option>
                 <option value={1000}>1000 × 1000 px (Empfohlen)</option>
@@ -286,18 +286,18 @@ export function RulesAndFoldersView({
                     maxPathLength: Math.min(255, Math.max(120, Number(e.target.value) || 240)),
                   })
                 }
-                className="w-full rounded-md bg-[#0F172A] border border-[#243044] px-3 py-2 font-mono tabular-nums text-slate-100"
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 font-mono tabular-nums text-slate-100"
               />
             </div>
           </div>
 
-          <div className="space-y-3 pt-2 border-t border-[#243044]">
+          <div className="space-y-3 pt-2 border-t border-[#1F2737]">
             <label className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={config.embedCover}
                 onChange={(e) => onChangeConfig({ embedCover: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span className="text-slate-200">
                 Cover-Artwork direkt per Mutagen in die Audiodatei einbetten (+ cover.jpg pro Album)
@@ -309,7 +309,7 @@ export function RulesAndFoldersView({
                 type="checkbox"
                 checked={config.fetchLyrics}
                 onChange={(e) => onChangeConfig({ fetchLyrics: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span className="text-slate-200">
                 Synchronisierte Songtexte (LRCLIB / syncedlyrics) einbetten (+ .lrc Sidecar)
@@ -321,7 +321,7 @@ export function RulesAndFoldersView({
                 type="checkbox"
                 checked={config.wavEmbedMedia}
                 onChange={(e) => onChangeConfig({ wavEmbedMedia: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span>
                 <strong className="text-amber-300">
@@ -339,7 +339,7 @@ export function RulesAndFoldersView({
                 type="checkbox"
                 checked={config.moveCompanionFiles}
                 onChange={(e) => onChangeConfig({ moveCompanionFiles: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span className="text-slate-200">
                 Begleitdateien (cover.jpg, folder.jpg, .cue, .log, .m3u, .pdf) mit Album verschieben
@@ -351,7 +351,7 @@ export function RulesAndFoldersView({
                 type="checkbox"
                 checked={config.smbCaseSafe}
                 onChange={(e) => onChangeConfig({ smbCaseSafe: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0F172A] accent-sky-400"
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span className="text-slate-200">
                 SMB-Sanitizing &amp; Case-Insensitive-Kollisionsprüfung (niemals still überschreiben)
@@ -362,8 +362,8 @@ export function RulesAndFoldersView({
       </div>
 
       {/* Right Column: Live Target Folder Tree Preview */}
-      <aside className="xl:col-span-5 bg-[#151E2E] border border-[#243044] rounded-lg overflow-hidden sticky top-20">
-        <div className="px-5 py-4 border-b border-[#243044] flex items-center justify-between gap-2">
+      <aside className="xl:col-span-5 bg-[#131822] border border-[#1F2737] rounded-lg overflow-hidden sticky top-20">
+        <div className="px-5 py-4 border-b border-[#1F2737] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <FolderTree className="h-4 w-4 text-sky-400" />
             <span>Live-Zielstruktur ({config.containerMusicDir})</span>
@@ -373,7 +373,7 @@ export function RulesAndFoldersView({
           </span>
         </div>
 
-        <div className="p-4 bg-[#0F172A] max-h-[620px] overflow-y-auto font-mono text-[11px] leading-relaxed space-y-1">
+        <div className="p-4 bg-[#0B0E14] max-h-[620px] overflow-y-auto font-mono text-[11px] leading-relaxed space-y-1">
           {sortedPaths.length === 0 ? (
             <div className="py-10 text-center font-sans text-xs text-slate-400 space-y-1.5">
               <p className="text-slate-300">Noch keine Audiodateien geladen.</p>
@@ -403,7 +403,7 @@ export function RulesAndFoldersView({
                 );
               })}
               {sortedPaths.length > visiblePaths && (
-                <div className="pt-2 flex items-center justify-between gap-2 font-sans text-xs text-slate-400 border-t border-[#243044]">
+                <div className="pt-2 flex items-center justify-between gap-2 font-sans text-xs text-slate-400 border-t border-[#1F2737]">
                   <span>
                     Zeige {visiblePaths} von {sortedPaths.length} Pfaden
                   </span>
@@ -420,7 +420,7 @@ export function RulesAndFoldersView({
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[#243044] text-xs text-slate-400 flex items-start gap-2">
+        <div className="px-5 py-3.5 border-t border-[#1F2737] text-xs text-slate-400 flex items-start gap-2">
           <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
           <span>
             Leere Alt-Ordner werden erst gelöscht, wenn wirklich keine Rest- oder Videodateien mehr

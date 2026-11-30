@@ -45,7 +45,7 @@ export function ArtistDedupeView({
   return (
     <div className="space-y-8">
       {/* Header Summary */}
-      <div className="bg-[#151E2E] border border-[#243044] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <h2 className="font-display text-base font-semibold text-slate-100">
             Entschärfte Künstler-Deduplizierung (Ordnername strikt aus ALBUMARTIST)
@@ -91,11 +91,11 @@ export function ArtistDedupeView({
         </div>
 
         {fuzzyClusters.length === 0 ? (
-          <div className="bg-[#151E2E] border border-[#243044] rounded-lg p-6 text-xs text-slate-400">
+          <div className="bg-[#131822] border border-[#1F2737] rounded-lg p-6 text-xs text-slate-400">
             Keine Fuzzy-Künstler-Vorschläge vorhanden.
           </div>
         ) : (
-          <div className="divide-y divide-[#243044] bg-[#151E2E] border border-[#243044] rounded-lg">
+          <div className="divide-y divide-[#1F2737] bg-[#131822] border border-[#1F2737] rounded-lg">
             {fuzzyClusters.slice(0, visibleFuzzy).map((cluster) => (
               <div
                 key={cluster.id}
@@ -113,7 +113,7 @@ export function ArtistDedupeView({
                             if (e.key === 'Enter') commitEdit(cluster.id);
                           }}
                           aria-label="Kanonischer Künstlername"
-                          className="rounded bg-[#0F172A] border border-sky-400 px-2.5 py-1 text-sm text-slate-100 focus:outline-none"
+                          className="rounded bg-[#0B0E14] border border-sky-400 px-2.5 py-1 text-sm text-slate-100 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -178,7 +178,7 @@ export function ArtistDedupeView({
                     className={`min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium border whitespace-nowrap ${
                       cluster.status === 'split_kept'
                         ? 'border-sky-400 bg-sky-400/15 text-sky-300'
-                        : 'border-[#243044] bg-[#0F172A] text-slate-300 hover:border-slate-500'
+                        : 'border-[#1F2737] bg-[#0B0E14] text-slate-300 hover:border-slate-500'
                     }`}
                   >
                     Getrennt behalten
@@ -186,7 +186,7 @@ export function ArtistDedupeView({
                   <button
                     type="button"
                     onClick={() => startEdit(cluster)}
-                    className="min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium border border-[#243044] bg-[#0F172A] text-slate-300 hover:border-slate-500 whitespace-nowrap"
+                    className="min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium border border-[#1F2737] bg-[#0B0E14] text-slate-300 hover:border-slate-500 whitespace-nowrap"
                   >
                     Umbenennen
                   </button>
@@ -194,7 +194,7 @@ export function ArtistDedupeView({
               </div>
             ))}
             {fuzzyClusters.length > visibleFuzzy && (
-              <div className="px-5 py-3 bg-[#111927] flex items-center justify-between gap-3 text-xs">
+              <div className="px-5 py-3 bg-[#0F141D] flex items-center justify-between gap-3 text-xs">
                 <span className="font-mono text-slate-400">
                   Zeige {visibleFuzzy} von {fuzzyClusters.length} Vorschlägen
                 </span>
@@ -223,7 +223,7 @@ export function ArtistDedupeView({
           {protectedBands.map((band) => (
             <div
               key={band.id}
-              className="bg-[#151E2E] border border-[#243044] rounded-lg p-4 flex items-center justify-between gap-4"
+              className="bg-[#131822] border border-[#1F2737] rounded-lg p-4 flex items-center justify-between gap-4"
             >
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-slate-100">{band.canonicalName}</div>
@@ -248,7 +248,7 @@ export function ArtistDedupeView({
               Compilations (Various Artists)
             </h3>
           </div>
-          <div className="bg-[#151E2E] border border-[#243044] rounded-lg divide-y divide-[#243044]">
+          <div className="bg-[#131822] border border-[#1F2737] rounded-lg divide-y divide-[#1F2737]">
             {compilations.map((c) => (
               <div key={c.id} className="p-4 space-y-1 text-xs">
                 <div className="flex items-center justify-between">
@@ -265,7 +265,7 @@ export function ArtistDedupeView({
           <h3 className="font-display text-sm font-semibold text-slate-200">
             Automatisch zusammengeführt (nur MBID &amp; exakte Normalisierung)
           </h3>
-          <div className="bg-[#151E2E] border border-[#243044] rounded-lg divide-y divide-[#243044]">
+          <div className="bg-[#131822] border border-[#1F2737] rounded-lg divide-y divide-[#1F2737]">
             {autoMerged.slice(0, visibleAutoMerged).map((c) => (
               <div key={c.id} className="p-4 space-y-1 text-xs">
                 <div className="flex items-center justify-between">
@@ -277,7 +277,7 @@ export function ArtistDedupeView({
               </div>
             ))}
             {autoMerged.length > visibleAutoMerged && (
-              <div className="px-4 py-3 bg-[#111927] flex items-center justify-between gap-3 text-xs">
+              <div className="px-4 py-3 bg-[#0F141D] flex items-center justify-between gap-3 text-xs">
                 <span className="font-mono text-slate-400">
                   Zeige {visibleAutoMerged} von {autoMerged.length}
                 </span>

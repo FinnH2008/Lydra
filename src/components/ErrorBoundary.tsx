@@ -56,8 +56,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0F172A] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#151E2E] border border-red-500/40 rounded-lg p-6 space-y-4">
+        <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-[#131822] border border-red-500/40 rounded-lg p-6 space-y-4">
             <h1 className="font-display text-lg font-semibold text-red-400">
               Oberflächen-Fehler abgefangen
             </h1>
@@ -65,7 +65,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               Beim Rendern der geladenen Daten ist ein unerwarteter Fehler aufgetreten. Deine
               Audiodateien wurden nicht verändert.
             </p>
-            <div className="bg-[#0F172A] border border-[#243044] rounded-md p-3 font-mono text-xs text-red-300 break-words">
+            <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-3 font-mono text-xs text-red-300 break-words">
               {this.state.errorMessage}
             </div>
             <button
