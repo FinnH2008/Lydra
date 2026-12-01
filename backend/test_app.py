@@ -494,6 +494,72 @@ class LydraBackendTestCase(unittest.TestCase):
         self.assertEqual(code, 500)
         self.assertIsNone(payload)
 
+    # 10. Synced Lyrics embedding for PC players (SYLT + USLT on MP3, SYNCEDLYRICS + LYRICS on FLAC, .lrc sidecar)
+    def test_synced_lyrics_sylt_vorbis_and_sidecar(self) -> None:
+        lrc = (
+            "[ar:Daft Punk]\n"
+            "[offset:+100]\n"
+            "[00:12.34] First line\n"
+            "[00:25.5][01:02.125] Repeated chorus\n"
+        )
+        parsed = lydra_app._parse_lrc_to_sylt(lrc)
+        self.assertEqual(
+            parsed,
+            [
+                ("First line", 12440),
+                ("Repeated chorus", 25600),
+                ("Repeated chorus", 62225),
+            ],
+        )
+
+        cfg = lydra_app.build_server_config()
+        cfg["embedCover"] = False
+        cfg["fetchLyrics"] = True
+        cfg["preferSyncedLrc"] = True
+        cfg["embedLyricsInFile"] = True
+        self.assertTrue(cfg["writeLrcSidecar"])
+
+        # MP3 must receive BOTH ID3 SYLT (ms) and USLT frames + .lrc sidecar
+        mp3_path = self.music_dir / "Synced" / "track.mp3"
+        _make_minimal_mp3(mp3_path)
+        track_payload = {
+            "artist": "Daft Punk",
+            "albumArtist": "Daft Punk",
+            "title": "Get Lucky",
+            "album": "Random Access Memories",
+            "year": "2013",
+            "trackNumber": "08",
+            "genre": "Electronic",
+            "lyrics": {
+                "status": "synced",
+                "syncedLrc": "[00:12.34] First line\n[00:15.60] Second line",
+                "plainText": "First line\nSecond line",
+            },
+        }
+        res_mp3 = lydra_app.write_tags_to_audio_file(mp3_path, track_payload, cfg)
+        self.assertTrue(res_mp3["tagged"])
+        id3 = ID3(str(mp3_path))
+        sylts = id3.getall("SYLT")
+        uslts = id3.getall("USLT")
+        self.assertEqual(len(sylts), 1)
+        self.assertEqual(sylts[0].format, 2)
+        self.assertEqual(sylts[0].type, 1)
+        self.assertEqual(sylts[0].text, [("First line", 12340), ("Second line", 15600)])
+        self.assertEqual(len(uslts), 1)
+        self.assertIn("[00:12.34] First line", uslts[0].text)
+        self.assertTrue(mp3_path.with_suffix(".lrc").exists())
+
+        # FLAC must receive SYNCEDLYRICS, LYRICS, UNSYNCEDLYRICS + .lrc sidecar
+        flac_path = self.music_dir / "Synced" / "track.flac"
+        _make_minimal_flac(flac_path)
+        res_flac = lydra_app.write_tags_to_audio_file(flac_path, track_payload, cfg)
+        self.assertTrue(res_flac["tagged"])
+        fl = FLAC(str(flac_path))
+        self.assertIn("[00:12.34] First line", fl["SYNCEDLYRICS"][0])
+        self.assertIn("[00:12.34] First line", fl["LYRICS"][0])
+        self.assertEqual(fl["UNSYNCEDLYRICS"][0], "First line\nSecond line")
+        self.assertTrue(flac_path.with_suffix(".lrc").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

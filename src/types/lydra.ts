@@ -430,7 +430,7 @@ export const DEFAULT_CONFIG: PipelineConfig = {
   fetchLyrics: true,
   preferSyncedLrc: true,
   embedLyricsInFile: true,
-  writeLrcSidecar: false,
+  writeLrcSidecar: true,
   writeReplayGain: true,
   wavEmbedMedia: false,
 

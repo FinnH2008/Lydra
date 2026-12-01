@@ -53,7 +53,7 @@ except Exception:
 try:
     from mutagen import File as MutagenFile  # type: ignore
     from mutagen.flac import FLAC, Picture  # type: ignore
-    from mutagen.id3 import APIC, ID3, USLT, ID3NoHeaderError  # type: ignore
+    from mutagen.id3 import APIC, ID3, SYLT, USLT, ID3NoHeaderError  # type: ignore
     from mutagen.mp4 import MP4, MP4Cover  # type: ignore
 except Exception:
     MutagenFile = None
@@ -61,6 +61,7 @@ except Exception:
     Picture = None
     ID3 = None
     APIC = None
+    SYLT = None
     USLT = None
     ID3NoHeaderError = Exception
     MP4 = None
@@ -148,7 +149,7 @@ OVERWRITE_EXISTING_COVER = _env_bool("OVERWRITE_EXISTING_COVER", False)
 FETCH_LYRICS = _env_bool("FETCH_LYRICS", True)
 PREFER_SYNCED_LRC = _env_bool("PREFER_SYNCED_LRC", True)
 EMBED_LYRICS_IN_FILE = _env_bool("EMBED_LYRICS_IN_FILE", True)
-WRITE_LRC_SIDECAR = _env_bool("WRITE_LRC_SIDECAR", False)
+WRITE_LRC_SIDECAR = _env_bool("WRITE_LRC_SIDECAR", True)
 WRITE_REPLAYGAIN = _env_bool("WRITE_REPLAYGAIN", True)
 WAV_EMBED_MEDIA = _env_bool("WAV_EMBED_MEDIA", False)
 SMB_CASE_SAFE = _env_bool("SMB_CASE_SAFE", True)
@@ -2619,7 +2620,7 @@ async def lookup_track_metadata(
     final_title = (best_cand["title"] if best_cand and confidence >= threshold and best_cand.get("title") else title)
     final_album = (best_cand.get("album") if best_cand and confidence >= threshold and best_cand.get("album") else album)
 
-    # 5e. LRCLIB Synced/Plain Lyrics Lookup (mit dem verifizierten Kuenstler/Titel!)
+    # 5e. LRCLIB Synced/Plain Lyrics Lookup (mit dem verifizierten Kuenstler/Titel + /api/search-Fallback fuer Synced)
     lyrics_patch = dict(track.get("lyrics") or {})
     if cfg.get("fetchLyrics", True) and final_title:
         lyr_key = hashlib.sha1(f"{final_artist.lower()}|{final_title.lower()}".encode("utf-8")).hexdigest()
@@ -2629,9 +2630,74 @@ async def lookup_track_metadata(
             lyr_url = f"https://lrclib.net/api/get?artist_name={quote(final_artist)}&track_name={quote(final_title)}"
             if final_album:
                 lyr_url += f"&album_name={quote(final_album)}"
+            if duration_sec_track and duration_sec_track > 0:
+                lyr_url += f"&duration={int(round(duration_sec_track))}"
             lyr_data, lyr_status = await asyncio.to_thread(
                 _http_get_json_status, lyr_url, {"User-Agent": MB_USER_AGENT}
             )
+            # Wenn /api/get wegen abweichendem Album-Namen/Edition keinen synced Treffer liefert -> /api/search nutzen
+            needs_search_fallback = (
+                (lyr_data is None and lyr_status == 404)
+                or (
+                    isinstance(lyr_data, dict)
+                    and not lyr_data.get("instrumental")
+                    and not lyr_data.get("syncedLyrics")
+                )
+            )
+            if needs_search_fallback:
+                clean_art_q = _clean_query_artist(final_artist) or final_artist
+                clean_tit_q = _clean_query_title(final_title) or final_title
+                search_url = (
+                    f"https://lrclib.net/api/search?artist_name={quote(clean_art_q)}"
+                    f"&track_name={quote(clean_tit_q)}"
+                )
+                search_res, search_status = await asyncio.to_thread(
+                    _http_get_json_status, search_url, {"User-Agent": MB_USER_AGENT}
+                )
+                if isinstance(search_res, list) and search_res:
+                    best_item: Optional[Dict[str, Any]] = None
+                    best_rank = -1.0
+                    for item in search_res:
+                        if not isinstance(item, dict):
+                            continue
+                        s_art = str(item.get("artistName") or "")
+                        s_tit = str(item.get("trackName") or "")
+                        art_sim = max(
+                            _token_similarity(final_artist, s_art),
+                            _token_similarity(clean_art_q, _clean_query_artist(s_art)),
+                        )
+                        tit_sim = max(
+                            _token_similarity(final_title, s_tit),
+                            _token_similarity(clean_tit_q, _clean_query_title(s_tit)),
+                        )
+                        if art_sim < 0.65 or tit_sim < 0.70:
+                            continue
+                        item_dur = float(item.get("duration") or 0)
+                        if duration_sec_track and duration_sec_track > 0 and item_dur > 0:
+                            dur_diff = abs(item_dur - duration_sec_track)
+                            if dur_diff > 6:
+                                continue
+                            dur_bonus = max(0.0, 0.25 - (dur_diff * 0.04))
+                        else:
+                            dur_bonus = 0.0
+                        has_synced = bool((item.get("syncedLyrics") or "").strip())
+                        has_plain = bool((item.get("plainLyrics") or "").strip())
+                        is_inst = bool(item.get("instrumental"))
+                        if not (has_synced or has_plain or is_inst):
+                            continue
+                        rank = art_sim + tit_sim + dur_bonus + (1.5 if has_synced else 0.0)
+                        if rank > best_rank:
+                            best_rank = rank
+                            best_item = item
+                    if best_item is not None and (
+                        best_item.get("syncedLyrics") or lyr_data is None
+                    ):
+                        lyr_data = best_item
+                        lyr_status = 200
+                elif lyr_data is None and search_status not in (200, 404):
+                    # Transiente Stoerung bei /api/search -> nicht negativ cachen
+                    lyr_status = search_status
+
             # Nur echte Ergebnisse oder 404 cachen — niemals transiente Netzwerk-/5xx-Fehler!
             if lyr_data is not None:
                 cache_put("lyrics", lyr_key, lyr_data)
@@ -2768,6 +2834,46 @@ def _format_key_tag(track: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     if camelot and musical and camelot.lower() != musical.lower():
         return f"{camelot} · {musical}"
     return camelot or musical
+
+
+_LRC_TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_LRC_OFFSET_RE = re.compile(r"^\s*\[offset:\s*([+-]?\d+)\s*\]\s*$", re.IGNORECASE)
+
+
+def _parse_lrc_to_sylt(lrc_text: str) -> List[Tuple[str, int]]:
+    """Konvertiert Standard-LRC-Text ([mm:ss.xx] Zeile) in ID3v2-SYLT-Tupel (text, timestamp_ms)."""
+    if not lrc_text:
+        return []
+    offset_ms = 0
+    entries: List[Tuple[int, int, str]] = []
+    order = 0
+    for raw_line in lrc_text.splitlines():
+        m_off = _LRC_OFFSET_RE.match(raw_line)
+        if m_off:
+            try:
+                offset_ms = int(m_off.group(1))
+            except ValueError:
+                pass
+            continue
+        matches = list(_LRC_TS_RE.finditer(raw_line))
+        if not matches:
+            continue
+        lyric_body = _LRC_TS_RE.sub("", raw_line).strip()
+        for m in matches:
+            mins = int(m.group(1))
+            secs = int(m.group(2))
+            frac = m.group(3) or "0"
+            if len(frac) == 1:
+                ms_frac = int(frac) * 100
+            elif len(frac) == 2:
+                ms_frac = int(frac) * 10
+            else:
+                ms_frac = int(frac[:3])
+            ts_ms = max(0, (mins * 60 + secs) * 1000 + ms_frac + offset_ms)
+            entries.append((ts_ms, order, lyric_body))
+            order += 1
+    entries.sort(key=lambda item: (item[0], item[1]))
+    return [(text, ts_ms) for ts_ms, _, text in entries]
 
 
 def _embed_vorbis_picture(path: Path, img_bytes: bytes, mime: str) -> None:
@@ -2943,15 +3049,18 @@ def write_tags_to_audio_file(
         except Exception:
             pass
 
-    # Lyrics einbetten / .lrc Sidecar (WAV nur wenn WAV_EMBED_MEDIA=true)
+    # Lyrics einbetten (ID3 SYLT + USLT, Vorbis SYNCEDLYRICS + LYRICS, MP4 ©lyr) & .lrc Sidecar
     lyrics = track.get("lyrics") or {}
     synced_lrc = (lyrics.get("syncedLrc") or "").strip()
     plain_text = (lyrics.get("plainText") or "").strip()
-    chosen_lyrics = synced_lrc if (cfg.get("preferSyncedLrc", True) and synced_lrc) else (plain_text or synced_lrc)
+    prefer_synced = bool(cfg.get("preferSyncedLrc", True))
+    use_synced = bool(prefer_synced and synced_lrc)
+    chosen_lyrics = synced_lrc if use_synced else (plain_text or synced_lrc)
     if chosen_lyrics and cfg.get("fetchLyrics", True):
-        if cfg.get("writeLrcSidecar", False) and synced_lrc:
+        if cfg.get("writeLrcSidecar", True) and synced_lrc:
             try:
-                full_path.with_suffix(".lrc").write_text(synced_lrc, encoding="utf-8")
+                normalized_lrc = synced_lrc.replace("\r\n", "\n").replace("\r", "\n") + "\n"
+                full_path.with_suffix(".lrc").write_text(normalized_lrc, encoding="utf-8")
             except Exception:
                 pass
         if cfg.get("embedLyricsInFile", True) and (not is_wav or cfg.get("wavEmbedMedia", False)):
@@ -2966,6 +3075,20 @@ def write_tags_to_audio_file(
                                 pass
                         if raw_mf.tags is not None and hasattr(raw_mf.tags, "delall"):
                             raw_mf.tags.delall("USLT")
+                            raw_mf.tags.delall("SYLT")
+                            if use_synced and SYLT is not None:
+                                sylt_entries = _parse_lrc_to_sylt(synced_lrc)
+                                if sylt_entries:
+                                    raw_mf.tags.add(
+                                        SYLT(
+                                            encoding=3,
+                                            lang="eng",
+                                            format=2,
+                                            type=1,
+                                            desc="",
+                                            text=sylt_entries,
+                                        )
+                                    )
                             raw_mf.tags.add(
                                 USLT(encoding=3, lang="eng", desc="", text=chosen_lyrics)
                             )
@@ -2974,6 +3097,12 @@ def write_tags_to_audio_file(
                     raw_mf = MutagenFile(str(full_path), easy=False)
                     if raw_mf is not None and raw_mf.tags is not None:
                         raw_mf.tags["LYRICS"] = [chosen_lyrics]
+                        if use_synced:
+                            raw_mf.tags["SYNCEDLYRICS"] = [synced_lrc]
+                            if plain_text:
+                                raw_mf.tags["UNSYNCEDLYRICS"] = [plain_text]
+                        elif plain_text:
+                            raw_mf.tags["UNSYNCEDLYRICS"] = [plain_text]
                         raw_mf.save()
                 elif ext in (".m4a", ".mp4") and MP4 is not None:
                     mp4 = MP4(str(full_path))
