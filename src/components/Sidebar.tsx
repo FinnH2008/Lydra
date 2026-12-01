@@ -82,8 +82,8 @@ export function Sidebar({
   };
 
   const navContent = (
-    <div className="flex h-full flex-col bg-[#0F141D] border-r border-[#1F2737]">
-      <div className="flex h-16 items-center justify-between px-5 border-b border-[#1F2737]">
+    <div className="flex h-full flex-col bg-studio-sidebar border-r border-studio-border">
+      <div className="flex h-16 items-center justify-between px-5 border-b border-studio-border">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="h-7 w-7 rounded-lg bg-sky-400/15 border border-sky-400/25 flex items-center justify-center shrink-0">
             <Disc3 className="h-4 w-4 text-sky-400" />
@@ -96,7 +96,7 @@ export function Sidebar({
           type="button"
           onClick={onCloseMobile}
           aria-label="Navigation schließen"
-          className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-[#19202D] hover:text-slate-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-studio-elevated hover:text-slate-100 focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           <X className="h-4 w-4" />
         </button>
@@ -118,7 +118,7 @@ export function Sidebar({
               className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm font-medium transition-colors duration-150 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
                 active
                   ? 'bg-sky-400/12 text-sky-300'
-                  : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
+                  : 'text-slate-300 hover:bg-studio-elevated hover:text-slate-100'
               }`}
             >
               <span className="flex items-center gap-3 min-w-0">
@@ -131,7 +131,7 @@ export function Sidebar({
         })}
       </nav>
 
-      <div className="border-t border-[#1F2737] px-4 py-4 space-y-3 text-xs">
+      <div className="border-t border-studio-border px-4 py-4 space-y-3 text-xs">
         <div className="px-1 space-y-1">
           <div className="text-slate-500">Musikordner</div>
           <div className="font-mono text-slate-300 truncate" title={musicDir}>
@@ -150,7 +150,7 @@ export function Sidebar({
               onCloseMobile();
               onOpenViewSelector();
             }}
-            className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[#131822] border border-[#1F2737] hover:border-sky-400/40 hover:text-sky-300 text-slate-300 font-medium text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-studio-surface border border-studio-border hover:border-sky-400/40 hover:text-sky-300 text-slate-300 font-medium text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             <span className="flex items-center gap-2 min-w-0">
               <Wand2 className="h-3.5 w-3.5 text-sky-400 shrink-0" />
@@ -202,7 +202,7 @@ export function Sidebar({
       {/* Mobile Fixed Bottom Thumb Navigation Bar (56px, combined sticky <= 13.5% of viewport) */}
       <nav
         aria-label="Mobile Schnellnavigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#0F141D]/95 backdrop-blur-md border-t border-[#1F2737] grid grid-cols-5 items-stretch"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-studio-sidebar/95 backdrop-blur-md border-t border-studio-border grid grid-cols-5 items-stretch"
       >
         {mobileBottomItems.map((item) => {
           const Icon = item.icon;

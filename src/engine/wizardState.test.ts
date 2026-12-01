@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateLibraryPlan } from './classifierAndPlanner';
+import {
+  deriveAccentScale,
+  getContrastForeground,
+  getThemePreset,
+  isValidHexColor,
+  THEME_PRESETS,
+} from './theme';
 import { DEFAULT_CONFIG } from '../types/lydra';
 import {
   computeWizardProgress,
@@ -154,4 +161,25 @@ test('createDemoLibrarySample exercises lossless, lossy, remix, duplicate, artis
     plan.report.reviewLosslessCount + plan.report.reviewLossyCount >= 1,
     'should route unmatched unknown rip to review'
   );
+});
+
+test('theme presets include Hi-Fi Gold & Studio Light and derive readable contrast for custom accents', () => {
+  assert.ok(THEME_PRESETS.length >= 6);
+  const gold = getThemePreset('hifi-gold');
+  assert.equal(gold.id, 'hifi-gold');
+  assert.equal(gold.isLight, false);
+
+  const light = getThemePreset('studio-light');
+  assert.equal(light.isLight, true);
+
+  assert.equal(isValidHexColor('#EAB338'), true);
+  assert.equal(isValidHexColor('not-a-color'), false);
+
+  // Bright gold needs dark text; deep navy needs white text
+  assert.equal(getContrastForeground('#EAB338'), '#090B10');
+  assert.equal(getContrastForeground('#1D4ED8'), '#FFFFFF');
+
+  const derived = deriveAccentScale('#EAB338', false);
+  assert.equal(derived.sky400, '#EAB338');
+  assert.equal(derived.onAccent, '#090B10');
 });

@@ -36,6 +36,12 @@ import {
   resolveInitialViewMode,
 } from './engine/wizardState';
 import {
+  applyThemeToDocument,
+  loadThemePreference,
+  saveThemePreference,
+  ThemePreference,
+} from './engine/theme';
+import {
   ArtistClusterStatus,
   AudioTrack,
   BackgroundQueueState,
@@ -87,6 +93,15 @@ export default function App() {
   const [viewMode, setViewMode] = useState<AppViewMode>(() =>
     typeof window !== 'undefined' ? resolveInitialViewMode(window.location.search) : 'selector'
   );
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
+    loadThemePreference()
+  );
+
+  useEffect(() => {
+    applyThemeToDocument(themePreference);
+    saveThemePreference(themePreference);
+  }, [themePreference]);
+
   const [activeSection, setActiveSection] = useState<NavSectionId>('library');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -1492,7 +1507,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen bg-[#0B0E14] text-slate-100">
+      <div className="min-h-screen bg-studio-bg text-slate-100">
         <AnimatePresence mode="wait">
           {viewMode === 'selector' && (
             <motion.div
@@ -1508,6 +1523,8 @@ export default function App() {
                 backendConnected={backendConnected}
                 tracksCount={tracks.length}
                 activeSourceLabel={activeSourceLabel}
+                themePreference={themePreference}
+                onChangeTheme={setThemePreference}
               />
             </motion.div>
           )}
@@ -1542,6 +1559,8 @@ export default function App() {
                 activeSourceLabel={activeSourceLabel}
                 tracksToTagCount={tracksToTagInMode2}
                 pendingReRunCount={pendingReRunTracks.length}
+                themePreference={themePreference}
+                onChangeTheme={setThemePreference}
                 onBackendUrlChange={setBackendUrl}
                 onCheckBackend={() => void checkAndLoadBackend(backendUrl, false)}
                 onRescanBackend={() => void handleRescanBackend()}
@@ -1597,6 +1616,8 @@ export default function App() {
         <TopBar
           activeSection={activeSection}
           nextAction={nextModeAction}
+          themePreference={themePreference}
+          onChangeTheme={setThemePreference}
           onTriggerPrimaryAction={() => void handleTriggerPrimaryAction()}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
@@ -1739,7 +1760,7 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none fixed bottom-24 left-4 right-4 sm:left-auto sm:right-6 z-50 sm:max-w-md bg-[#19202D] border border-sky-400/35 text-slate-100 px-4 py-3 rounded-xl text-xs shadow-xl"
+            className="pointer-events-none fixed bottom-24 left-4 right-4 sm:left-auto sm:right-6 z-50 sm:max-w-md bg-studio-elevated border border-sky-400/35 text-slate-100 px-4 py-3 rounded-xl text-xs shadow-xl"
           >
             {toastMessage}
           </div>

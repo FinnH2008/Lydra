@@ -66,7 +66,7 @@ export function DuplicatesView({
 
   return (
     <div className="space-y-8">
-      <div className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-studio-surface border border-studio-border rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <h2 className="font-display text-base font-semibold text-slate-100">
             Album-bewusste Track-Duplikate (niemals automatisches Löschen)
@@ -90,7 +90,7 @@ export function DuplicatesView({
             disabled={actionableGroups.length === 0 || unconfirmedCount === 0}
             className={`flex-1 lg:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
               actionableGroups.length === 0
-                ? 'bg-[#0B0E14] text-slate-500 border border-[#1F2737] cursor-not-allowed'
+                ? 'bg-studio-bg text-slate-500 border border-studio-border cursor-not-allowed'
                 : unconfirmedCount === 0
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 cursor-default'
                   : 'bg-sky-400 text-slate-950 hover:bg-sky-300'
@@ -111,8 +111,8 @@ export function DuplicatesView({
             disabled={actionableGroups.length === 0}
             className={`flex-1 lg:flex-none min-h-[42px] px-3.5 py-2 rounded-md border text-xs font-medium whitespace-nowrap ${
               actionableGroups.length === 0
-                ? 'border-[#1F2737] bg-[#0B0E14] text-slate-500 cursor-not-allowed'
-                : 'border-[#1F2737] bg-[#0B0E14] text-slate-300 hover:border-slate-500'
+                ? 'border-studio-border bg-studio-bg text-slate-500 cursor-not-allowed'
+                : 'border-studio-border bg-studio-bg text-slate-300 hover:border-slate-500'
             }`}
           >
             Alle behalten
@@ -127,7 +127,7 @@ export function DuplicatesView({
         </h3>
 
         {actionableGroups.length === 0 ? (
-          <div className="bg-[#131822] border border-[#1F2737] rounded-lg p-8 text-center text-sm text-slate-400">
+          <div className="bg-studio-surface border border-studio-border rounded-lg p-8 text-center text-sm text-slate-400">
             Keine verschiebbaren Track-Duplikate gefunden.
           </div>
         ) : (
@@ -135,9 +135,9 @@ export function DuplicatesView({
             {actionableGroups.slice(0, visibleGroups).map((group) => (
               <div
                 key={group.id}
-                className="bg-[#131822] border border-[#1F2737] rounded-lg overflow-hidden"
+                className="bg-studio-surface border border-studio-border rounded-lg overflow-hidden"
               >
-                <div className="px-5 py-4 border-b border-[#1F2737] flex flex-wrap items-center justify-between gap-4">
+                <div className="px-5 py-4 border-b border-studio-border flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-display text-sm font-semibold text-slate-100">
@@ -174,7 +174,7 @@ export function DuplicatesView({
                       className={`flex-1 sm:flex-none min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md text-xs font-medium whitespace-nowrap border ${
                         group.decision === 'keep_both'
                           ? 'border-sky-400 bg-sky-400/15 text-sky-300'
-                          : 'border-[#1F2737] bg-[#0B0E14] text-slate-300 hover:border-slate-500'
+                          : 'border-studio-border bg-studio-bg text-slate-300 hover:border-slate-500'
                       }`}
                     >
                       Alle behalten
@@ -183,7 +183,7 @@ export function DuplicatesView({
                 </div>
 
                 {/* Mobile Duplicate Candidates */}
-                <div className="md:hidden divide-y divide-[#1F2737]">
+                <div className="md:hidden divide-y divide-studio-border">
                   {group.trackIds.map((tid) => {
                     const track = trackById.get(tid);
                     if (!track) return null;
@@ -221,7 +221,7 @@ export function DuplicatesView({
                           <button
                             type="button"
                             onClick={() => onSelectOriginal(group.id, tid)}
-                            className="w-full min-h-[42px] px-3 py-2 rounded border border-[#1F2737] bg-[#0B0E14] text-slate-200 hover:border-sky-400 hover:text-sky-300 font-medium"
+                            className="w-full min-h-[42px] px-3 py-2 rounded border border-studio-border bg-studio-bg text-slate-200 hover:border-sky-400 hover:text-sky-300 font-medium"
                           >
                             Als Original wählen
                           </button>
@@ -234,7 +234,7 @@ export function DuplicatesView({
                 {/* Desktop Duplicate Table */}
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full min-w-[820px] table-fixed text-left text-xs">
-                    <thead className="bg-[#0F141D] text-slate-400 border-b border-[#1F2737]">
+                    <thead className="bg-studio-sidebar text-slate-400 border-b border-studio-border">
                       <tr>
                         <th className="w-[19%] py-2.5 pl-5 pr-3 font-medium">Rolle</th>
                         <th className="w-[22%] py-2.5 px-3 font-medium">Codec &amp; Qualität</th>
@@ -243,7 +243,7 @@ export function DuplicatesView({
                         <th className="w-[16%] py-2.5 pl-3 pr-5 font-medium text-right">Auswahl</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1F2737]">
+                    <tbody className="divide-y divide-studio-border">
                       {group.trackIds.map((tid) => {
                         const track = trackById.get(tid);
                         if (!track) return null;
@@ -283,7 +283,7 @@ export function DuplicatesView({
                                 <button
                                   type="button"
                                   onClick={() => onSelectOriginal(group.id, tid)}
-                                  className="px-2.5 py-1 rounded border border-[#1F2737] bg-[#0B0E14] text-slate-200 hover:border-sky-400 hover:text-sky-300"
+                                  className="px-2.5 py-1 rounded border border-studio-border bg-studio-bg text-slate-200 hover:border-sky-400 hover:text-sky-300"
                                 >
                                   Als Original wählen
                                 </button>
@@ -302,14 +302,14 @@ export function DuplicatesView({
               </div>
             ))}
             {actionableGroups.length > visibleGroups && (
-              <div className="bg-[#131822] border border-[#1F2737] rounded-lg px-4 py-3 flex items-center justify-between gap-3 text-xs">
+              <div className="bg-studio-surface border border-studio-border rounded-lg px-4 py-3 flex items-center justify-between gap-3 text-xs">
                 <span className="font-mono text-slate-400">
                   Zeige {visibleGroups} von {actionableGroups.length} Duplikat-Gruppen
                 </span>
                 <button
                   type="button"
                   onClick={() => setVisibleGroups((n) => n + 40)}
-                  className="px-3.5 py-2 rounded-md border border-[#1F2737] bg-[#0B0E14] text-sky-300 font-medium hover:border-sky-400"
+                  className="px-3.5 py-2 rounded-md border border-studio-border bg-studio-bg text-sky-300 font-medium hover:border-sky-400"
                 >
                   Weitere 40 laden
                 </button>
@@ -329,11 +329,11 @@ export function DuplicatesView({
         </div>
 
         {crossAlbumNotices.length === 0 ? (
-          <div className="bg-[#131822] border border-[#1F2737] rounded-lg p-6 text-xs text-slate-400">
+          <div className="bg-studio-surface border border-studio-border rounded-lg p-6 text-xs text-slate-400">
             Keine albumübergreifenden Track-Überschneidungen erkannt.
           </div>
         ) : (
-          <div className="divide-y divide-[#1F2737] bg-[#131822] border border-[#1F2737] rounded-lg">
+          <div className="divide-y divide-studio-border bg-studio-surface border border-studio-border rounded-lg">
             {crossAlbumNotices.slice(0, visibleNotices).map((notice) => (
               <div key={notice.id} className="p-5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -352,7 +352,7 @@ export function DuplicatesView({
                     return (
                       <div
                         key={tid}
-                        className="bg-[#0B0E14] border border-[#1F2737] rounded-md px-3.5 py-2.5 space-y-0.5"
+                        className="bg-studio-bg border border-studio-border rounded-md px-3.5 py-2.5 space-y-0.5"
                       >
                         <div className="text-slate-200 font-medium">
                           Album: {t.matchedRelease?.title ?? t.album} ({t.year})
@@ -368,7 +368,7 @@ export function DuplicatesView({
               </div>
             ))}
             {crossAlbumNotices.length > visibleNotices && (
-              <div className="px-5 py-3 bg-[#0F141D] flex items-center justify-between gap-3 text-xs">
+              <div className="px-5 py-3 bg-studio-sidebar flex items-center justify-between gap-3 text-xs">
                 <span className="font-mono text-slate-400">
                   Zeige {visibleNotices} von {crossAlbumNotices.length} Hinweisen
                 </span>

@@ -36,6 +36,8 @@ import {
   WIZARD_STEPS,
   WizardStepId,
 } from '../engine/wizardState';
+import { ThemePreference } from '../engine/theme';
+import { ThemeSwitcherButton } from './ThemeSwitcherButton';
 import {
   AnalysisReport,
   ArtistCluster,
@@ -74,6 +76,8 @@ interface CompactWizardViewProps {
   activeSourceLabel: string | null;
   tracksToTagCount: number;
   pendingReRunCount: number;
+  themePreference: ThemePreference;
+  onChangeTheme: (next: ThemePreference) => void;
   onBackendUrlChange: (url: string) => void;
   onCheckBackend: () => void;
   onRescanBackend: () => void;
@@ -230,6 +234,8 @@ export function CompactWizardView({
   activeSourceLabel,
   tracksToTagCount,
   pendingReRunCount,
+  themePreference,
+  onChangeTheme,
   onBackendUrlChange,
   onCheckBackend,
   onRescanBackend,
@@ -489,7 +495,7 @@ export function CompactWizardView({
   const totalTargetCount = Math.max(1, tracks.length);
 
   return (
-    <div className="relative min-h-screen w-full bg-[#0B0E14] text-slate-100 flex flex-col overflow-x-clip">
+    <div className="relative min-h-screen w-full bg-studio-bg text-slate-100 flex flex-col overflow-x-clip">
       {/* Subtle Ambient Animated Background Layer (strictly transform & opacity) */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <motion.div
@@ -508,9 +514,9 @@ export function CompactWizardView({
           className="absolute -bottom-72 -right-40 h-[620px] w-[620px] opacity-[0.06]"
         >
           <svg viewBox="0 0 600 600" className="h-full w-full" fill="none">
-            <circle cx="300" cy="300" r="120" stroke="#38BDF8" strokeWidth="1" strokeDasharray="5 9" />
-            <circle cx="300" cy="300" r="210" stroke="#94A3B8" strokeWidth="0.75" />
-            <circle cx="300" cy="300" r="290" stroke="#38BDF8" strokeWidth="0.75" strokeDasharray="2 12" />
+            <circle cx="300" cy="300" r="120" stroke="var(--color-sky-400)" strokeWidth="1" strokeDasharray="5 9" />
+            <circle cx="300" cy="300" r="210" stroke="var(--color-slate-400)" strokeWidth="0.75" />
+            <circle cx="300" cy="300" r="290" stroke="var(--color-sky-400)" strokeWidth="0.75" strokeDasharray="2 12" />
           </svg>
         </motion.div>
       </div>
@@ -527,7 +533,7 @@ export function CompactWizardView({
       />
 
       {/* TOP WIZARD BAR */}
-      <header className="sticky top-0 z-20 bg-[#0B0E14]/90 backdrop-blur-md border-b border-[#1F2737]">
+      <header className="sticky top-0 z-20 bg-studio-bg/90 backdrop-blur-md border-b border-studio-border">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
           {/* Left: Brand */}
           <div className="flex items-center gap-2.5 shrink-0">
@@ -542,7 +548,7 @@ export function CompactWizardView({
           {/* Center: Kinetic 5-Step Navigation Rail (Desktop) */}
           <nav
             aria-label="Assistent-Schritte"
-            className="hidden lg:flex items-center gap-1 bg-[#0F141D] border border-[#1F2737] rounded-xl p-1"
+            className="hidden lg:flex items-center gap-1 bg-studio-sidebar border border-studio-border rounded-xl p-1"
           >
             {WIZARD_STEPS.map((step) => {
               const state = progress.stepStates[step.id];
@@ -567,7 +573,7 @@ export function CompactWizardView({
                     <motion.span
                       layoutId="compact-wizard-step-active"
                       transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-                      className="absolute inset-0 rounded-lg bg-[#19202D] border border-sky-400/35"
+                      className="absolute inset-0 rounded-lg bg-studio-elevated border border-sky-400/35"
                     />
                   )}
                   <span className="relative z-10 flex items-center gap-1.5">
@@ -591,12 +597,17 @@ export function CompactWizardView({
             })}
           </nav>
 
-          {/* Right: Switch to Advanced */}
+          {/* Right: Theme Switcher & Switch to Advanced */}
           <div className="flex items-center gap-2 shrink-0">
+            <ThemeSwitcherButton
+              preference={themePreference}
+              onChangeTheme={onChangeTheme}
+              compactLabel
+            />
             <button
               type="button"
               onClick={onSwitchToAdvanced}
-              className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-xl bg-[#131822] border border-[#1F2737] text-xs font-medium text-slate-200 hover:bg-[#19202D] hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-xl bg-studio-surface border border-studio-border text-xs font-medium text-slate-200 hover:bg-studio-elevated hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               <LayoutDashboard className="h-3.5 w-3.5 text-sky-400 shrink-0" />
               <span>Advanced</span>
@@ -605,7 +616,7 @@ export function CompactWizardView({
         </div>
 
         {/* Continuous animated hairline progress bar */}
-        <div className="h-[2px] w-full bg-[#131822] overflow-hidden">
+        <div className="h-[2px] w-full bg-studio-surface overflow-hidden">
           <motion.div
             className="h-full bg-gradient-to-r from-sky-400 via-sky-300 to-emerald-400 origin-left"
             initial={false}
@@ -618,7 +629,7 @@ export function CompactWizardView({
       </header>
 
       {/* Mobile Compact Step Strip */}
-      <div className="lg:hidden relative z-10 border-b border-[#1F2737] bg-[#0F141D]/80 px-4 py-2.5 flex items-center justify-between gap-3">
+      <div className="lg:hidden relative z-10 border-b border-studio-border bg-studio-sidebar/80 px-4 py-2.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-mono text-xs tabular-nums text-sky-400 font-semibold">
             {activeStepMeta.numberLabel} / 05
@@ -707,7 +718,7 @@ export function CompactWizardView({
                     className={`lg:col-span-7 rounded-2xl border p-6 sm:p-8 flex flex-col justify-between transition-colors ${
                       dragActive
                         ? 'bg-sky-400/10 border-sky-400'
-                        : 'bg-[#131822] border-[#1F2737] hover:border-slate-600'
+                        : 'bg-studio-surface border-studio-border hover:border-slate-600'
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
@@ -722,14 +733,14 @@ export function CompactWizardView({
                             repeat: importingFiles || dragActive || tracks.length > 0 ? Infinity : 0,
                             ease: 'linear',
                           }}
-                          className="h-full w-full rounded-full bg-[#0B0E14] border border-sky-400/35 flex items-center justify-center"
+                          className="h-full w-full rounded-full bg-studio-bg border border-sky-400/35 flex items-center justify-center"
                         >
                           <svg viewBox="0 0 120 120" className="h-24 w-24" fill="none" aria-hidden="true">
-                            <circle cx="60" cy="60" r="52" stroke="#1F2737" strokeWidth="1.5" />
-                            <circle cx="60" cy="60" r="42" stroke="#38BDF8" strokeOpacity="0.35" strokeWidth="1" strokeDasharray="8 6" />
-                            <circle cx="60" cy="60" r="30" stroke="#475569" strokeWidth="1" />
-                            <circle cx="60" cy="60" r="14" fill="#131822" stroke="#38BDF8" strokeWidth="1.5" />
-                            <circle cx="60" cy="60" r="3.5" fill="#38BDF8" />
+                            <circle cx="60" cy="60" r="52" stroke="var(--color-studio-border)" strokeWidth="1.5" />
+                            <circle cx="60" cy="60" r="42" stroke="var(--color-sky-400)" strokeOpacity="0.35" strokeWidth="1" strokeDasharray="8 6" />
+                            <circle cx="60" cy="60" r="30" stroke="var(--color-slate-600)" strokeWidth="1" />
+                            <circle cx="60" cy="60" r="14" fill="var(--color-studio-surface)" stroke="var(--color-sky-400)" strokeWidth="1.5" />
+                            <circle cx="60" cy="60" r="3.5" fill="var(--color-sky-400)" />
                           </svg>
                         </motion.div>
                       </div>
@@ -744,7 +755,7 @@ export function CompactWizardView({
                       </div>
                     </div>
 
-                    <div className="mt-7 pt-5 border-t border-[#1F2737] flex flex-wrap items-center gap-3">
+                    <div className="mt-7 pt-5 border-t border-studio-border flex flex-wrap items-center gap-3">
                       <motion.button
                         type="button"
                         whileTap={{ scale: 0.98 }}
@@ -767,7 +778,7 @@ export function CompactWizardView({
                           type="button"
                           disabled={importingFiles}
                           onClick={onLoadDemoSample}
-                          className="inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-[#283449] text-slate-200 font-medium text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+                          className="inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-studio-elevated border border-studio-border-strong text-slate-200 font-medium text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
                         >
                           <Sparkles className="h-4 w-4 text-sky-400 shrink-0" />
                           <span>Beispiel-Ordner testen (6 Tracks)</span>
@@ -777,14 +788,14 @@ export function CompactWizardView({
                   </motion.div>
 
                   {/* Right: Docker FastAPI Backend Connection */}
-                  <div className="lg:col-span-5 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between">
+                  <div className="lg:col-span-5 rounded-2xl bg-studio-surface border border-studio-border p-6 sm:p-8 flex flex-col justify-between">
                     <div className="space-y-4">
                       <div className="flex items-center gap-3">
                         <div
                           className={`h-10 w-10 rounded-xl flex items-center justify-center border ${
                             backendConnected
                               ? 'bg-emerald-400/15 border-emerald-400/30 text-emerald-300'
-                              : 'bg-[#19202D] border-[#263044] text-slate-300'
+                              : 'bg-studio-elevated border-studio-border-strong text-slate-300'
                           }`}
                         >
                           <Server className="h-5 w-5" />
@@ -814,12 +825,12 @@ export function CompactWizardView({
                           value={backendUrl}
                           onChange={(e) => onBackendUrlChange(e.target.value)}
                           placeholder="z. B. http://192.168.178.10:7070"
-                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-studio-bg border border-studio-border text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                         />
                       </div>
                     </div>
 
-                    <div className="mt-6 pt-5 border-t border-[#1F2737] flex flex-wrap items-center gap-2.5">
+                    <div className="mt-6 pt-5 border-t border-studio-border flex flex-wrap items-center gap-2.5">
                       {backendConnected && tracks.length === 0 && (
                         <button
                           type="button"
@@ -839,7 +850,7 @@ export function CompactWizardView({
                         type="button"
                         disabled={backendChecking}
                         onClick={onCheckBackend}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#19202D] border border-[#2A364B] text-slate-100 font-medium text-sm hover:bg-[#222C3D] transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-studio-elevated border border-studio-border-strong text-slate-100 font-medium text-sm hover:bg-studio-hover transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
                       >
                         <RefreshCw className={`h-4 w-4 ${backendChecking ? 'animate-spin' : ''}`} />
                         <span>{backendConnected ? 'Status prüfen' : 'Verbinden'}</span>
@@ -850,7 +861,7 @@ export function CompactWizardView({
                           type="button"
                           disabled={queueBusy}
                           onClick={onRescanBackend}
-                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#0B0E14] border border-[#1F2737] text-slate-300 font-medium text-sm hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-studio-bg border border-studio-border text-slate-300 font-medium text-sm hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
                         >
                           <FolderOpen className="h-4 w-4" />
                           <span>Neu scannen</span>
@@ -891,7 +902,7 @@ export function CompactWizardView({
                           <button
                             type="button"
                             onClick={onClearLoadedLibrary}
-                            className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-[#19202D] transition-colors cursor-pointer whitespace-nowrap"
+                            className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-studio-elevated transition-colors cursor-pointer whitespace-nowrap"
                           >
                             Entfernen
                           </button>
@@ -913,7 +924,7 @@ export function CompactWizardView({
               <div className="space-y-5">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                   {/* Left: Kinetic Progress Ring & Control Center */}
-                  <div className="lg:col-span-7 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between">
+                  <div className="lg:col-span-7 rounded-2xl bg-studio-surface border border-studio-border p-6 sm:p-8 flex flex-col justify-between">
                     <div className="flex flex-col sm:flex-row items-center gap-7">
                       {/* Circular Progress Ring */}
                       <div className="relative h-36 w-36 shrink-0 flex items-center justify-center">
@@ -923,7 +934,7 @@ export function CompactWizardView({
                             cy="60"
                             r="50"
                             fill="none"
-                            stroke="#1F2737"
+                            stroke="var(--color-studio-border)"
                             strokeWidth="8"
                           />
                           <motion.circle
@@ -931,7 +942,7 @@ export function CompactWizardView({
                             cy="60"
                             r="50"
                             fill="none"
-                            stroke={mode1Completed ? '#34D399' : '#38BDF8'}
+                            stroke={mode1Completed ? 'var(--color-emerald-400)' : 'var(--color-sky-400)'}
                             strokeWidth="8"
                             strokeLinecap="round"
                             strokeDasharray={314.16}
@@ -988,7 +999,7 @@ export function CompactWizardView({
 
                     {/* Full-Width Studio Acoustic Spectrum Bar */}
                     <div
-                      className="my-6 h-12 rounded-xl bg-[#0B0E14] border border-[#1F2737] px-4 py-2 flex items-end justify-between gap-1 overflow-hidden"
+                      className="my-6 h-12 rounded-xl bg-studio-bg border border-studio-border px-4 py-2 flex items-end justify-between gap-1 overflow-hidden"
                       aria-hidden="true"
                     >
                       {[
@@ -1033,7 +1044,7 @@ export function CompactWizardView({
                         <button
                           type="button"
                           onClick={queue.status === 'paused' ? onResumeQueue : onPauseQueue}
-                          className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-studio-elevated border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap"
                         >
                           {queue.status === 'paused' ? (
                             <>
@@ -1053,7 +1064,7 @@ export function CompactWizardView({
                         <button
                           type="button"
                           onClick={() => onRetryFailedLookups({ includeUnmatched: false })}
-                          className="inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-amber-400/35 text-amber-300 font-medium text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-studio-elevated border border-amber-400/35 text-amber-300 font-medium text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap"
                         >
                           <RefreshCw className="h-4 w-4" />
                           <span>{lookupFailedCount} fehlgeschlagene nachprüfen</span>
@@ -1068,7 +1079,7 @@ export function CompactWizardView({
                           className={`inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl border text-sm font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
                             analysisResultsOpen
                               ? 'bg-sky-400/15 border-sky-400/45 text-sky-200'
-                              : 'bg-[#19202D] border-[#283449] text-slate-200 hover:bg-[#222C3D]'
+                              : 'bg-studio-elevated border-studio-border-strong text-slate-200 hover:bg-studio-hover'
                           }`}
                         >
                           <Eye className="h-4 w-4 text-sky-400 shrink-0" />
@@ -1101,7 +1112,7 @@ export function CompactWizardView({
 
                   {/* Right: Options & Clickable Breakdown Cards */}
                   <div className="lg:col-span-5 flex flex-col gap-5">
-                    <div className="rounded-2xl bg-[#131822] border border-[#1F2737] p-6 space-y-4">
+                    <div className="rounded-2xl bg-studio-surface border border-studio-border p-6 space-y-4">
                       <h3 className="font-display text-base font-semibold text-slate-100">
                         Erkennungs-Optionen
                       </h3>
@@ -1121,7 +1132,7 @@ export function CompactWizardView({
                         />
                       </label>
 
-                      <div className="border-t border-[#1F2737]" />
+                      <div className="border-t border-studio-border" />
 
                       <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
                         <div>
@@ -1138,7 +1149,7 @@ export function CompactWizardView({
                         />
                       </label>
 
-                      <div className="border-t border-[#1F2737]" />
+                      <div className="border-t border-studio-border" />
 
                       <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
                         <div>
@@ -1203,7 +1214,7 @@ export function CompactWizardView({
                             className={`text-left rounded-xl border p-4 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400 ${
                               isActive
                                 ? stat.activeBorder
-                                : 'bg-[#131822] border-[#1F2737] hover:border-slate-600'
+                                : 'bg-studio-surface border-studio-border hover:border-slate-600'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 w-full">
@@ -1233,10 +1244,10 @@ export function CompactWizardView({
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: -8 }}
                       transition={{ duration: 0.25, ease: EASE_STUDIO }}
-                      className="rounded-2xl bg-[#131822] border border-[#1F2737] p-5 sm:p-6 space-y-4"
+                      className="rounded-2xl bg-studio-surface border border-studio-border p-5 sm:p-6 space-y-4"
                     >
                       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0B0E14] border border-[#1F2737] overflow-x-auto no-scrollbar">
+                        <div className="flex items-center gap-1 p-1 rounded-xl bg-studio-bg border border-studio-border overflow-x-auto no-scrollbar">
                           {(
                             [
                               { id: 'all', label: 'Alle', count: tracks.length },
@@ -1259,7 +1270,7 @@ export function CompactWizardView({
                               }}
                               className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
                                 analysisFilter === tab.id
-                                  ? 'bg-[#19202D] text-slate-50'
+                                  ? 'bg-studio-elevated text-slate-50'
                                   : 'text-slate-400 hover:text-slate-200'
                               }`}
                             >
@@ -1279,7 +1290,7 @@ export function CompactWizardView({
                             onChange={(e) => setAnalysisSearch(e.target.value)}
                             placeholder="Track, Künstler oder Zielpfad suchen …"
                             aria-label="Analyse-Ergebnis durchsuchen"
-                            className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                            className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-xl bg-studio-bg border border-studio-border text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                           />
                         </div>
                       </div>
@@ -1315,14 +1326,14 @@ export function CompactWizardView({
                                 key={track.id}
                                 type="button"
                                 onClick={() => onSelectTrack(track.id)}
-                                className="w-full text-left rounded-xl bg-[#0B0E14] border border-[#1F2737] hover:border-sky-400/45 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors cursor-pointer"
+                                className="w-full text-left rounded-xl bg-studio-bg border border-studio-border hover:border-sky-400/45 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors cursor-pointer"
                               >
                                 <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                                   <div
                                     className={`h-10 w-12 rounded-lg border flex items-center justify-center font-mono text-[11px] font-bold shrink-0 ${
                                       isLossless
                                         ? 'bg-sky-400/12 border-sky-400/30 text-sky-300'
-                                        : 'bg-[#131822] border-[#253045] text-slate-300'
+                                        : 'bg-studio-surface border-studio-border-strong text-slate-300'
                                     }`}
                                   >
                                     {formatShortCodec(track.codec, track.extension)}
@@ -1363,7 +1374,7 @@ export function CompactWizardView({
                               <button
                                 type="button"
                                 onClick={() => setAnalysisVisibleLimit((prev) => prev + 40)}
-                                className="px-4 py-2 min-h-[38px] rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer"
+                                className="px-4 py-2 min-h-[38px] rounded-xl bg-studio-bg border border-studio-border text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer"
                               >
                                 Weitere anzeigen ({filteredAnalysisTracks.length - analysisVisibleLimit}{' '}
                                 übrig)
@@ -1388,7 +1399,7 @@ export function CompactWizardView({
                   <div
                     role="tablist"
                     aria-label="Prüf-Bereiche"
-                    className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0F141D] border border-[#1F2737]"
+                    className="inline-flex items-center gap-1 p-1 rounded-xl bg-studio-sidebar border border-studio-border"
                   >
                     <button
                       type="button"
@@ -1397,7 +1408,7 @@ export function CompactWizardView({
                       onClick={() => setReviewTab('artists')}
                       className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2 ${
                         reviewTab === 'artists'
-                          ? 'bg-[#19202D] text-slate-50'
+                          ? 'bg-studio-elevated text-slate-50'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -1415,7 +1426,7 @@ export function CompactWizardView({
                       onClick={() => setReviewTab('duplicates')}
                       className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2 ${
                         reviewTab === 'duplicates'
-                          ? 'bg-[#19202D] text-slate-50'
+                          ? 'bg-studio-elevated text-slate-50'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -1433,7 +1444,7 @@ export function CompactWizardView({
                       onClick={() => setReviewTab('review')}
                       className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2 ${
                         reviewTab === 'review'
-                          ? 'bg-[#19202D] text-slate-50'
+                          ? 'bg-studio-elevated text-slate-50'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -1469,7 +1480,7 @@ export function CompactWizardView({
                         <button
                           type="button"
                           onClick={onKeepAllDuplicates}
-                          className="px-3.5 py-2 min-h-[40px] rounded-xl bg-[#19202D] border border-[#283449] text-slate-200 font-medium text-xs sm:text-sm hover:bg-[#222C3D] transition-colors cursor-pointer whitespace-nowrap"
+                          className="px-3.5 py-2 min-h-[40px] rounded-xl bg-studio-elevated border border-studio-border-strong text-slate-200 font-medium text-xs sm:text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap"
                         >
                           Alle behalten
                         </button>
@@ -1491,7 +1502,7 @@ export function CompactWizardView({
                 </div>
 
                 {/* Tab Content Panel */}
-                <div className="rounded-2xl bg-[#131822] border border-[#1F2737] p-5 sm:p-6 min-h-[300px]">
+                <div className="rounded-2xl bg-studio-surface border border-studio-border p-5 sm:p-6 min-h-[300px]">
                   <AnimatePresence mode="wait">
                     {reviewTab === 'artists' && (
                       <motion.div
@@ -1517,7 +1528,7 @@ export function CompactWizardView({
                             {openArtistClusters.slice(0, visibleArtistClusters).map((cluster) => (
                               <div
                                 key={cluster.id}
-                                className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                                className="rounded-xl bg-studio-bg border border-studio-border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                               >
                                 <div className="space-y-1 min-w-0">
                                   <div className="flex items-center gap-2 flex-wrap">
@@ -1550,7 +1561,7 @@ export function CompactWizardView({
                                     className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                       cluster.status === 'user_confirmed'
                                         ? 'bg-emerald-400 text-slate-950'
-                                        : 'bg-[#19202D] text-slate-200 hover:bg-sky-400 hover:text-slate-950'
+                                        : 'bg-studio-elevated text-slate-200 hover:bg-sky-400 hover:text-slate-950'
                                     }`}
                                   >
                                     Zusammenführen
@@ -1561,7 +1572,7 @@ export function CompactWizardView({
                                     className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                                       cluster.status === 'split_kept'
                                         ? 'bg-slate-600 text-white'
-                                        : 'bg-[#131822] border border-[#1F2737] text-slate-300 hover:text-slate-100'
+                                        : 'bg-studio-surface border border-studio-border text-slate-300 hover:text-slate-100'
                                     }`}
                                   >
                                     Trennen
@@ -1577,7 +1588,7 @@ export function CompactWizardView({
                                 <button
                                   type="button"
                                   onClick={() => setVisibleArtistClusters((n) => n + 25)}
-                                  className="px-3.5 py-2 rounded-lg bg-[#19202D] border border-[#283449] text-sky-300 font-medium hover:border-sky-400 cursor-pointer"
+                                  className="px-3.5 py-2 rounded-lg bg-studio-elevated border border-studio-border-strong text-sky-300 font-medium hover:border-sky-400 cursor-pointer"
                                 >
                                   Weitere 25 anzeigen
                                 </button>
@@ -1631,10 +1642,10 @@ export function CompactWizardView({
                               return (
                                 <div
                                   key={group.id}
-                                  className="rounded-2xl bg-[#0B0E14] border border-[#1F2737] p-5 space-y-4"
+                                  className="rounded-2xl bg-studio-bg border border-studio-border p-5 space-y-4"
                                 >
                                   {/* Duplicate Group Header */}
-                                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#1F2737]">
+                                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-studio-border">
                                     <div className="space-y-1 min-w-0">
                                       <div className="flex items-center gap-2 flex-wrap">
                                         <h3 className="font-display text-lg font-bold text-slate-50 truncate">
@@ -1654,14 +1665,14 @@ export function CompactWizardView({
                                     </div>
 
                                     {/* Group Decision Segmented Action */}
-                                    <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#131822] border border-[#1F2737] shrink-0 self-start lg:self-center">
+                                    <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-studio-surface border border-studio-border shrink-0 self-start lg:self-center">
                                       <button
                                         type="button"
                                         onClick={() => onSetDuplicateDecision(group.id, 'confirmed')}
                                         className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                           group.decision === 'confirmed'
                                             ? 'bg-emerald-400 text-slate-950'
-                                            : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
+                                            : 'text-slate-300 hover:bg-studio-elevated hover:text-slate-100'
                                         }`}
                                       >
                                         In _Duplikate/ verschieben
@@ -1672,7 +1683,7 @@ export function CompactWizardView({
                                         className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                                           group.decision === 'keep_both'
                                             ? 'bg-sky-400 text-slate-950 font-semibold'
-                                            : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
+                                            : 'text-slate-300 hover:bg-studio-elevated hover:text-slate-100'
                                         }`}
                                       >
                                         Alle behalten
@@ -1703,8 +1714,8 @@ export function CompactWizardView({
                                               : confirmedMove
                                                 ? 'bg-amber-400/[0.04] border-amber-400/35'
                                                 : pendingCandidate
-                                                  ? 'bg-[#131822] border-amber-400/20'
-                                                  : 'bg-[#131822] border-[#1F2737]'
+                                                  ? 'bg-studio-surface border-amber-400/20'
+                                                  : 'bg-studio-surface border-studio-border'
                                           }`}
                                         >
                                           <div className="space-y-3">
@@ -1755,7 +1766,7 @@ export function CompactWizardView({
                                                 className={`h-11 w-14 rounded-lg border flex flex-col items-center justify-center font-mono shrink-0 ${
                                                   isLossless
                                                     ? 'bg-sky-400/12 border-sky-400/30 text-sky-300'
-                                                    : 'bg-[#19202D] border-[#263248] text-slate-300'
+                                                    : 'bg-studio-elevated border-studio-border-strong text-slate-300'
                                                 }`}
                                               >
                                                 <span className="text-xs font-bold leading-none">
@@ -1783,7 +1794,7 @@ export function CompactWizardView({
                                             </div>
 
                                             {/* Clean Technical Spec Grid */}
-                                            <div className="grid grid-cols-[minmax(0,1.8fr)_minmax(0,0.7fr)_minmax(0,0.55fr)] gap-3 pt-2 border-t border-[#1F2737]/80 text-xs">
+                                            <div className="grid grid-cols-[minmax(0,1.8fr)_minmax(0,0.7fr)_minmax(0,0.55fr)] gap-3 pt-2 border-t border-studio-border/80 text-xs">
                                               <div className="min-w-0">
                                                 <div className="text-[11px] text-slate-500">Qualität</div>
                                                 <div
@@ -1809,7 +1820,7 @@ export function CompactWizardView({
                                           </div>
 
                                           {/* Per-File Footer Actions */}
-                                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2737]/80">
+                                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-studio-border/80">
                                             {isOriginal ? (
                                               <span className="text-xs text-emerald-400 font-medium flex items-center gap-1.5">
                                                 <Check className="h-3.5 w-3.5" />
@@ -1821,7 +1832,7 @@ export function CompactWizardView({
                                                 onClick={() =>
                                                   onSelectDuplicateOriginal(group.id, track.id)
                                                 }
-                                                className="px-3 py-1.5 min-h-[34px] rounded-lg bg-[#19202D] border border-[#2A364B] text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+                                                className="px-3 py-1.5 min-h-[34px] rounded-lg bg-studio-elevated border border-studio-border-strong text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
                                               >
                                                 Als Original wählen
                                               </button>
@@ -1830,7 +1841,7 @@ export function CompactWizardView({
                                             <button
                                               type="button"
                                               onClick={() => onSelectTrack(track.id)}
-                                              className="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-medium text-sky-400 hover:bg-[#19202D] transition-colors cursor-pointer whitespace-nowrap"
+                                              className="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-medium text-sky-400 hover:bg-studio-elevated transition-colors cursor-pointer whitespace-nowrap"
                                             >
                                               Inspektor →
                                             </button>
@@ -1850,7 +1861,7 @@ export function CompactWizardView({
                                 <button
                                   type="button"
                                   onClick={() => setVisibleDuplicateGroups((n) => n + 25)}
-                                  className="px-3.5 py-2 rounded-lg bg-[#19202D] border border-[#283449] text-sky-300 font-medium hover:border-sky-400 cursor-pointer"
+                                  className="px-3.5 py-2 rounded-lg bg-studio-elevated border border-studio-border-strong text-sky-300 font-medium hover:border-sky-400 cursor-pointer"
                                 >
                                   Weitere 25 anzeigen
                                 </button>
@@ -1888,7 +1899,7 @@ export function CompactWizardView({
                                 key={track.id}
                                 type="button"
                                 onClick={() => onSelectTrack(track.id)}
-                                className="w-full text-left rounded-xl bg-[#0B0E14] border border-[#1F2737] hover:border-sky-400/45 p-4 flex items-center justify-between gap-4 transition-colors cursor-pointer"
+                                className="w-full text-left rounded-xl bg-studio-bg border border-studio-border hover:border-sky-400/45 p-4 flex items-center justify-between gap-4 transition-colors cursor-pointer"
                               >
                                 <div className="min-w-0">
                                   <div className="font-medium text-sm text-slate-100 truncate">
@@ -1925,7 +1936,7 @@ export function CompactWizardView({
             {currentStep === 'tag' && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                 {/* Main Tagging Action Stage */}
-                <div className="lg:col-span-7 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between space-y-6">
+                <div className="lg:col-span-7 rounded-2xl bg-studio-surface border border-studio-border p-6 sm:p-8 flex flex-col justify-between space-y-6">
                   <div className="space-y-4">
                     <div className="flex items-center gap-3.5">
                       <div className="h-12 w-12 rounded-xl bg-sky-400/15 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
@@ -1947,19 +1958,19 @@ export function CompactWizardView({
 
                     {/* Clear Metric Strip */}
                     <div className="grid grid-cols-3 gap-3 pt-2">
-                      <div className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4">
+                      <div className="rounded-xl bg-studio-bg border border-studio-border p-4">
                         <div className="text-xs text-slate-400">Bereit</div>
                         <div className="font-mono text-2xl font-bold tabular-nums text-sky-300 mt-1">
                           {tracksToTagCount}
                         </div>
                       </div>
-                      <div className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4">
+                      <div className="rounded-xl bg-studio-bg border border-studio-border p-4">
                         <div className="text-xs text-slate-400">Übersprungen</div>
                         <div className="font-mono text-2xl font-bold tabular-nums text-amber-300 mt-1">
                           {report.skippedInMode2ArtistConflictCount}
                         </div>
                       </div>
-                      <div className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4">
+                      <div className="rounded-xl bg-studio-bg border border-studio-border p-4">
                         <div className="text-xs text-slate-400">Backup-Status</div>
                         <div
                           className={`text-sm font-semibold mt-2 ${
@@ -1972,7 +1983,7 @@ export function CompactWizardView({
                     </div>
 
                     {queueBusy && (
-                      <div className="rounded-xl bg-[#0B0E14] border border-sky-400/35 p-4 space-y-2.5">
+                      <div className="rounded-xl bg-studio-bg border border-sky-400/35 p-4 space-y-2.5">
                         <div className="flex items-center justify-between text-xs font-mono tabular-nums">
                           <span className="text-sky-300 truncate pr-3">
                             {queue.currentTrackLabel || 'Schreibe Metadaten …'}
@@ -1981,7 +1992,7 @@ export function CompactWizardView({
                             {queue.processedCount} / {queue.totalCount} ({queuePercent}%)
                           </span>
                         </div>
-                        <div className="h-2 rounded-full bg-[#19202D] overflow-hidden">
+                        <div className="h-2 rounded-full bg-studio-elevated overflow-hidden">
                           <motion.div
                             className="h-full bg-sky-400 rounded-full"
                             animate={{ width: `${queuePercent}%` }}
@@ -2007,7 +2018,7 @@ export function CompactWizardView({
                       <button
                         type="button"
                         onClick={() => goToStep('analyze')}
-                        className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-[#19202D] border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-[#222B3C] transition-colors cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] rounded-xl bg-studio-elevated border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <ArrowLeft className="h-4 w-4" />
                         <span>Zuerst Schritt 2: Analyse starten</span>
@@ -2053,10 +2064,10 @@ export function CompactWizardView({
                 </div>
 
                 {/* Right: Optional Audio-Fingerprint Musik-ID */}
-                <div className="lg:col-span-5 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between space-y-5">
+                <div className="lg:col-span-5 rounded-2xl bg-studio-surface border border-studio-border p-6 sm:p-8 flex flex-col justify-between space-y-5">
                   <div className="space-y-3">
                     <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 rounded-xl bg-[#19202D] border border-[#263044] flex items-center justify-center text-sky-300">
+                      <div className="h-10 w-10 rounded-xl bg-studio-elevated border border-studio-border-strong flex items-center justify-center text-sky-300">
                         <AudioWaveform className="h-5 w-5" />
                       </div>
                       <div>
@@ -2078,7 +2089,7 @@ export function CompactWizardView({
                       type="button"
                       disabled={!backendConnected || queueBusy || reviewTracks.length === 0}
                       onClick={() => onRetagWithAudioId({ scope: 'review' })}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#19202D] border border-[#2A364B] text-slate-100 text-sm font-medium hover:bg-[#222C3D] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-between gap-2"
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-studio-elevated border border-studio-border-strong text-slate-100 text-sm font-medium hover:bg-studio-hover transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-between gap-2"
                     >
                       <span>_Review mit Musik-ID prüfen</span>
                       <span className="font-mono text-xs tabular-nums text-sky-400">
@@ -2089,7 +2100,7 @@ export function CompactWizardView({
                       type="button"
                       disabled={!backendConnected || queueBusy || tracks.length === 0}
                       onClick={() => onRetagWithAudioId({ scope: 'all' })}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-slate-300 text-sm font-medium hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-between gap-2"
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-studio-bg border border-studio-border text-slate-300 text-sm font-medium hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-between gap-2"
                     >
                       <span>Alle Tracks per Musik-ID prüfen</span>
                       <span className="font-mono text-xs tabular-nums text-slate-400">
@@ -2112,7 +2123,7 @@ export function CompactWizardView({
             {currentStep === 'sort' && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                 {/* Left: Animated Target Folder Tree Breakdown */}
-                <div className="lg:col-span-7 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 space-y-5">
+                <div className="lg:col-span-7 rounded-2xl bg-studio-surface border border-studio-border p-6 sm:p-8 space-y-5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <div className="h-10 w-10 rounded-xl bg-sky-400/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
@@ -2142,7 +2153,7 @@ export function CompactWizardView({
                             delay: index * 0.06,
                             ease: EASE_STUDIO,
                           }}
-                          className="rounded-xl bg-[#0B0E14] border border-[#1F2737] px-4 py-3.5 space-y-2"
+                          className="rounded-xl bg-studio-bg border border-studio-border px-4 py-3.5 space-y-2"
                         >
                           <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
@@ -2157,7 +2168,7 @@ export function CompactWizardView({
                               {folder.count}
                             </span>
                           </div>
-                          <div className="h-1.5 rounded-full bg-[#19202D] overflow-hidden">
+                          <div className="h-1.5 rounded-full bg-studio-elevated overflow-hidden">
                             <motion.div
                               initial={{ scaleX: 0 }}
                               animate={{ scaleX: Math.max(folder.count > 0 ? 0.04 : 0, pct / 100) }}
@@ -2176,7 +2187,7 @@ export function CompactWizardView({
                 </div>
 
                 {/* Right: Execute Mode 3 / Finale Summary */}
-                <div className="lg:col-span-5 rounded-2xl bg-[#131822] border border-[#1F2737] p-6 sm:p-8 flex flex-col justify-between space-y-6">
+                <div className="lg:col-span-5 rounded-2xl bg-studio-surface border border-studio-border p-6 sm:p-8 flex flex-col justify-between space-y-6">
                   <div className="space-y-4">
                     <motion.div
                       initial={{ scale: 0.88, opacity: 0 }}
@@ -2220,7 +2231,7 @@ export function CompactWizardView({
                     )}
 
                     {queueBusy && (
-                      <div className="rounded-xl bg-[#0B0E14] border border-sky-400/35 p-4 space-y-2.5">
+                      <div className="rounded-xl bg-studio-bg border border-sky-400/35 p-4 space-y-2.5">
                         <div className="flex items-center justify-between text-xs font-mono tabular-nums">
                           <span className="text-sky-300 truncate pr-3">
                             {queue.currentTrackLabel || 'Sortiere Dateien atomar …'}
@@ -2229,7 +2240,7 @@ export function CompactWizardView({
                             {queue.processedCount} / {queue.totalCount} ({queuePercent}%)
                           </span>
                         </div>
-                        <div className="h-2 rounded-full bg-[#19202D] overflow-hidden">
+                        <div className="h-2 rounded-full bg-studio-elevated overflow-hidden">
                           <motion.div
                             className="h-full bg-sky-400 rounded-full"
                             animate={{ width: `${queuePercent}%` }}
@@ -2255,7 +2266,7 @@ export function CompactWizardView({
                       <button
                         type="button"
                         onClick={() => goToStep(mode1Completed ? 'tag' : 'analyze')}
-                        className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#19202D] border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-[#222B3C] transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
+                        className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-studio-elevated border border-sky-400/40 text-sky-300 font-semibold text-sm hover:bg-studio-hover transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         <ArrowLeft className="h-4 w-4" />
                         <span>
@@ -2287,7 +2298,7 @@ export function CompactWizardView({
                       className={`w-full min-h-[48px] px-5 py-3 rounded-xl font-semibold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap ${
                         mode3Completed || !backendConnected
                           ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
-                          : 'bg-[#19202D] border border-[#2B374D] text-slate-100 hover:bg-[#222C3D]'
+                          : 'bg-studio-elevated border border-studio-border-strong text-slate-100 hover:bg-studio-hover'
                       }`}
                     >
                       <LayoutDashboard className="h-4 w-4" />
@@ -2300,7 +2311,7 @@ export function CompactWizardView({
                           type="button"
                           disabled={queueBusy}
                           onClick={onCleanupEmptyDirs}
-                          className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-studio-bg border border-studio-border text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Leere Ordner</span>
@@ -2309,7 +2320,7 @@ export function CompactWizardView({
                           type="button"
                           disabled={!canRollback}
                           onClick={onRollbackJournal}
-                          className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-amber-300 hover:border-amber-400/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-studio-bg border border-studio-border text-xs font-medium text-slate-300 hover:text-amber-300 hover:border-amber-400/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           <span>Rollback</span>
@@ -2325,7 +2336,7 @@ export function CompactWizardView({
       </main>
 
       {/* BOTTOM WIZARD ACTION DOCK */}
-      <footer className="sticky bottom-0 z-20 bg-[#0B0E14]/92 backdrop-blur-md border-t border-[#1F2737]">
+      <footer className="sticky bottom-0 z-20 bg-studio-bg/92 backdrop-blur-md border-t border-studio-border">
         <div className="max-w-[1240px] mx-auto px-4 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
           {/* Left: Back or View Selector */}
           {progress.prevStep ? (
@@ -2333,7 +2344,7 @@ export function CompactWizardView({
               type="button"
               disabled={!progress.canGoPrev}
               onClick={handlePrev}
-              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#131822] border border-[#1F2737] text-sm font-medium text-slate-200 hover:bg-[#19202D] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-studio-surface border border-studio-border text-sm font-medium text-slate-200 hover:bg-studio-elevated transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               <ArrowLeft className="h-4 w-4 shrink-0" />
               <span>Zurück</span>
@@ -2342,7 +2353,7 @@ export function CompactWizardView({
             <button
               type="button"
               onClick={onBackToSelector}
-              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#131822] border border-[#1F2737] text-sm font-medium text-slate-300 hover:text-slate-100 hover:bg-[#19202D] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-studio-surface border border-studio-border text-sm font-medium text-slate-300 hover:text-slate-100 hover:bg-studio-elevated transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               <ArrowLeft className="h-4 w-4 shrink-0" />
               <span className="hidden sm:inline">Ansicht wählen</span>
@@ -2375,7 +2386,7 @@ export function CompactWizardView({
               className={`inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
                 progress.canGoNext
                   ? 'bg-sky-400 text-slate-950 hover:bg-sky-300 cursor-pointer'
-                  : 'bg-[#131822] border border-[#1F2737] text-slate-500 cursor-not-allowed'
+                  : 'bg-studio-surface border border-studio-border text-slate-500 cursor-not-allowed'
               }`}
             >
               <span>Weiter</span>

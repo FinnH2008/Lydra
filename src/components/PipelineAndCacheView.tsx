@@ -22,7 +22,7 @@ export function PipelineAndCacheView({
   return (
     <div className="space-y-6">
       {/* Confidence Threshold & Resilience Summary */}
-      <section className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 space-y-4">
+      <section className="bg-studio-surface border border-studio-border rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="font-display text-base font-semibold text-slate-100">
@@ -67,7 +67,7 @@ export function PipelineAndCacheView({
       </section>
 
       {/* Pipeline Stages */}
-      <section className="bg-[#131822] border border-[#1F2737] rounded-lg divide-y divide-[#1F2737]">
+      <section className="bg-studio-surface border border-studio-border rounded-lg divide-y divide-studio-border">
         {/* Stage 1: AcoustID + MusicBrainz */}
         <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -122,7 +122,7 @@ export function PipelineAndCacheView({
               type="checkbox"
               checked={config.enableShazamFallback}
               onChange={(e) => onChangeConfig({ enableShazamFallback: e.target.checked })}
-              className="h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
+              className="h-4 w-4 rounded border-slate-600 bg-studio-bg accent-sky-400"
             />
             <span className="font-mono">ENABLE_SHAZAMIO</span>
           </label>
@@ -185,7 +185,7 @@ export function PipelineAndCacheView({
               type="checkbox"
               checked={config.enableEssentia}
               onChange={(e) => onChangeConfig({ enableEssentia: e.target.checked })}
-              className="h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
+              className="h-4 w-4 rounded border-slate-600 bg-studio-bg accent-sky-400"
             />
             <span className="font-mono">ENABLE_ESSENTIA</span>
           </label>
@@ -214,7 +214,7 @@ export function PipelineAndCacheView({
       </section>
 
       {/* SQLite Persistent Cache & Checkpoint */}
-      <section className="bg-[#131822] border border-[#1F2737] rounded-lg p-5 space-y-4">
+      <section className="bg-studio-surface border border-studio-border rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Database className="h-4 w-4 text-sky-400" />
@@ -233,8 +233,8 @@ export function PipelineAndCacheView({
               disabled={totalCacheRows === 0}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs ${
                 totalCacheRows > 0
-                  ? 'border-[#1F2737] bg-[#0B0E14] text-slate-300 hover:border-red-400 hover:text-red-300'
-                  : 'border-[#1F2737] bg-[#0B0E14] text-slate-600 cursor-not-allowed'
+                  ? 'border-studio-border bg-studio-bg text-slate-300 hover:border-red-400 hover:text-red-300'
+                  : 'border-studio-border bg-studio-bg text-slate-600 cursor-not-allowed'
               }`}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -244,25 +244,25 @@ export function PipelineAndCacheView({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-3.5">
+          <div className="bg-studio-bg border border-studio-border rounded-md p-3.5">
             <div className="text-slate-400">Fingerprints / AcoustID</div>
             <div className="font-mono text-base font-semibold tabular-nums text-slate-100 mt-1">
               {cache.fingerprintEntries}
             </div>
           </div>
-          <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-3.5">
+          <div className="bg-studio-bg border border-studio-border rounded-md p-3.5">
             <div className="text-slate-400">MBID &amp; Releases</div>
             <div className="font-mono text-base font-semibold tabular-nums text-slate-100 mt-1">
               {cache.mbReleaseEntries}
             </div>
           </div>
-          <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-3.5">
+          <div className="bg-studio-bg border border-studio-border rounded-md p-3.5">
             <div className="text-slate-400">Cover-Metadaten</div>
             <div className="font-mono text-base font-semibold tabular-nums text-slate-100 mt-1">
               {cache.coverEntries}
             </div>
           </div>
-          <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-3.5">
+          <div className="bg-studio-bg border border-studio-border rounded-md p-3.5">
             <div className="text-slate-400">Lyrics (LRC / Text)</div>
             <div className="font-mono text-base font-semibold tabular-nums text-slate-100 mt-1">
               {cache.lyricsEntries}

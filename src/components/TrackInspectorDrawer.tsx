@@ -265,9 +265,9 @@ export function TrackInspectorDrawer({
       className="fixed inset-0 z-50 flex justify-end bg-slate-950/75"
     >
       <div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
-      <div className="relative z-10 w-full max-w-2xl h-full bg-[#131822] border-l border-[#1F2737] flex flex-col overflow-hidden">
+      <div className="relative z-10 w-full max-w-2xl h-full bg-studio-surface border-l border-studio-border flex flex-col overflow-hidden">
         {/* Drawer Header */}
-        <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-[#1F2737] flex items-start justify-between gap-3 sm:gap-4">
+        <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-studio-border flex items-start justify-between gap-3 sm:gap-4">
           <div className="min-w-0 space-y-1">
             <h2
               id="inspector-drawer-title"
@@ -304,7 +304,7 @@ export function TrackInspectorDrawer({
         <div
           role="tablist"
           aria-label="Inspektor-Reiter"
-          className="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-[#1F2737] bg-[#0F141D] flex items-center gap-1 overflow-x-auto"
+          className="px-4 sm:px-6 py-2.5 sm:py-3 border-b border-studio-border bg-studio-sidebar flex items-center gap-1 overflow-x-auto"
         >
           {(
             [
@@ -336,7 +336,7 @@ export function TrackInspectorDrawer({
             <>
               {/* Single-Track Audio-ID (Waveform Fingerprint) Re-Identification */}
               {onRetagTrackWithAudioId && (
-                <div className="bg-[#0B0E14] border border-sky-400/40 rounded-md p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="bg-studio-bg border border-sky-400/40 rounded-md p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
                       <AudioWaveform className="h-4 w-4 shrink-0" />
@@ -361,7 +361,7 @@ export function TrackInspectorDrawer({
 
               {/* MusicBrainz Lookup Error Notice + Targeted Single-Track Retry */}
               {track.lookupError && (
-                <div className="bg-[#0B0E14] border border-amber-500/50 rounded-md p-4 space-y-2.5">
+                <div className="bg-studio-bg border border-amber-500/50 rounded-md p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>MusicBrainz-Abruf beim Scan fehlgeschlagen</span>
@@ -385,7 +385,7 @@ export function TrackInspectorDrawer({
 
               {/* Detachment / Release Tracklist Notice */}
               {track.detachReason && (
-                <div className="bg-[#0B0E14] border border-amber-500/40 rounded-md p-4 space-y-1">
+                <div className="bg-studio-bg border border-amber-500/40 rounded-md p-4 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>Herauslöse- / Review-Begründung</span>
@@ -396,7 +396,7 @@ export function TrackInspectorDrawer({
 
               {/* Spectral Amber Warning ONLY */}
               {track.spectralWarningOnly && config.enableEssentia && config.essentiaAvailable && (
-                <div className="bg-[#0B0E14] border border-amber-500/40 rounded-md p-4 space-y-1">
+                <div className="bg-studio-bg border border-amber-500/40 rounded-md p-4 space-y-1">
                   <div className="text-xs font-semibold text-amber-400">
                     Spektral-Cutoff-Warnung (Heuristik · {track.spectralCutoffKhz} kHz)
                   </div>
@@ -410,14 +410,14 @@ export function TrackInspectorDrawer({
               {/* Paths */}
               <div className="space-y-3">
                 <h3 className="text-xs font-semibold text-slate-400">Pfad-Zuordnung</h3>
-                <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-4 space-y-2.5 text-xs">
+                <div className="bg-studio-bg border border-studio-border rounded-md p-4 space-y-2.5 text-xs">
                   <div>
                     <div className="text-slate-500 mb-0.5">Aktueller Quellpfad</div>
                     <div className="font-mono text-slate-300 break-all">
                       {track.sourceRelativePath}
                     </div>
                   </div>
-                  <div className="border-t border-[#1F2737] pt-2.5">
+                  <div className="border-t border-studio-border pt-2.5">
                     <div className="text-slate-500 mb-0.5">Geplanter Zielpfad</div>
                     <div className="font-mono text-sky-300 break-all">
                       {plan.targetRelativePath}
@@ -432,7 +432,7 @@ export function TrackInspectorDrawer({
                   Album-Release-Erkennung (MusicBrainz)
                 </h3>
                 {track.matchedRelease ? (
-                  <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-4 space-y-1.5 text-xs">
+                  <div className="bg-studio-bg border border-studio-border rounded-md p-4 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-slate-100">
                         {track.matchedRelease.title}
@@ -455,7 +455,7 @@ export function TrackInspectorDrawer({
                     </div>
                   </div>
                 ) : (
-                  <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-4 text-xs text-slate-400">
+                  <div className="bg-studio-bg border border-studio-border rounded-md p-4 text-xs text-slate-400">
                     Kein sicheres Album-Release zugeordnet. Konfidenz:{' '}
                     <span className="font-mono tabular-nums text-amber-400">
                       {Math.round((track.acoustidConfidence ?? 0) * 100)} %
@@ -471,14 +471,14 @@ export function TrackInspectorDrawer({
                   <button
                     type="button"
                     onClick={() => setShowManualEditor(true)}
-                    className="px-3 py-1.5 rounded-md border border-[#1F2737] bg-[#0B0E14] text-xs text-slate-300 hover:border-sky-400 hover:text-sky-200"
+                    className="px-3 py-1.5 rounded-md border border-studio-border bg-studio-bg text-xs text-slate-300 hover:border-sky-400 hover:text-sky-200"
                   >
                     Tags manuell korrigieren &amp; neu sortieren …
                   </button>
                 </div>
               )}
               {(isReviewTrack || showManualEditor) && (
-                <div className="bg-[#0B0E14] border border-sky-400/40 rounded-md p-4 space-y-4">
+                <div className="bg-studio-bg border border-sky-400/40 rounded-md p-4 space-y-4">
                   <div className="space-y-1">
                     <h3 className="text-sm font-semibold text-slate-100">
                       Manuelle Nach-Zuordnung (gezielter Re-Run: Modus 2 + Modus 3)
@@ -505,7 +505,7 @@ export function TrackInspectorDrawer({
                         className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                           chosenAssignment === opt.id
                             ? 'bg-sky-400 text-slate-950'
-                            : 'bg-[#131822] border border-[#1F2737] text-slate-300 hover:text-slate-100'
+                            : 'bg-studio-surface border border-studio-border text-slate-300 hover:text-slate-100'
                         }`}
                       >
                         {opt.label}
@@ -535,7 +535,7 @@ export function TrackInspectorDrawer({
                             id="manual-release-select"
                             value={selectedReleaseId}
                             onChange={(e) => handleReleaseDropdownChange(e.target.value)}
-                            className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                            className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           >
                             <option value="">Manuelle Tag-Eingabe ohne Release-Vorlage</option>
                             {track.availableReleases.map((rel) => (
@@ -564,7 +564,7 @@ export function TrackInspectorDrawer({
                               setEditAlbumArtist(e.target.value);
                               setManualFormDirty(true);
                             }}
-                            className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                            className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
                         <div>
@@ -582,7 +582,7 @@ export function TrackInspectorDrawer({
                               setEditArtist(e.target.value);
                               setManualFormDirty(true);
                             }}
-                            className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                            className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
                         <div>
@@ -600,7 +600,7 @@ export function TrackInspectorDrawer({
                               setEditAlbum(e.target.value);
                               setManualFormDirty(true);
                             }}
-                            className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                            className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
                         <div>
@@ -618,7 +618,7 @@ export function TrackInspectorDrawer({
                               setEditTitle(e.target.value);
                               setManualFormDirty(true);
                             }}
-                            className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                            className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
                         <div className="sm:col-span-2 grid grid-cols-2 gap-3">
@@ -637,7 +637,7 @@ export function TrackInspectorDrawer({
                                 setEditYear(e.target.value);
                                 setManualFormDirty(true);
                               }}
-                              className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400"
+                              className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400"
                             />
                           </div>
                           <div>
@@ -655,7 +655,7 @@ export function TrackInspectorDrawer({
                                 setEditTrackNo(e.target.value);
                                 setManualFormDirty(true);
                               }}
-                              className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400"
+                              className="w-full rounded-md bg-studio-surface border border-studio-border px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400"
                             />
                           </div>
                         </div>
@@ -685,7 +685,7 @@ export function TrackInspectorDrawer({
                 <h3 className="text-xs font-semibold text-slate-400">
                   Quellen-Abgleich (MusicBrainz / ShazamIO / Discogs / Deezer)
                 </h3>
-                <div className="divide-y divide-[#1F2737] border border-[#1F2737] rounded-md bg-[#0B0E14]">
+                <div className="divide-y divide-studio-border border border-studio-border rounded-md bg-studio-bg">
                   {track.sourceCandidates.map((cand, idx) => {
                     const selected =
                       track.activeSource === cand.provider &&
@@ -732,7 +732,7 @@ export function TrackInspectorDrawer({
                           className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
                             selected
                               ? 'bg-emerald-500/15 text-emerald-400 cursor-default'
-                              : 'bg-[#131822] border border-[#1F2737] text-slate-200 hover:border-sky-400'
+                              : 'bg-studio-surface border border-studio-border text-slate-200 hover:border-sky-400'
                           }`}
                         >
                           {selected ? 'Aktiv' : 'Übernehmen'}
@@ -748,8 +748,8 @@ export function TrackInspectorDrawer({
           {activeTab === 'metadata' && (
             <>
               {/* Cover Art Section */}
-              <div className="flex flex-col sm:flex-row gap-5 items-start bg-[#0B0E14] border border-[#1F2737] rounded-md p-4">
-                <div className="w-32 h-32 shrink-0 rounded-md overflow-hidden border border-[#1F2737] bg-slate-900 flex items-center justify-center">
+              <div className="flex flex-col sm:flex-row gap-5 items-start bg-studio-bg border border-studio-border rounded-md p-4">
+                <div className="w-32 h-32 shrink-0 rounded-md overflow-hidden border border-studio-border bg-slate-900 flex items-center justify-center">
                   {track.cover?.imageUrl && !imgError ? (
                     <img
                       src={track.cover.imageUrl}
@@ -807,7 +807,7 @@ export function TrackInspectorDrawer({
 
               {/* DJ-Remix Tag Protection Explanation */}
               {plan.classification === 'dj_remix' && (
-                <div className="bg-[#0B0E14] border border-[#1F2737] rounded-md p-3.5 text-xs text-slate-300">
+                <div className="bg-studio-bg border border-studio-border rounded-md p-3.5 text-xs text-slate-300">
                   <strong className="text-slate-100">DJ-Remix-Schutz:</strong>{' '}
                   <span className="font-mono">Artist</span> und{' '}
                   <span className="font-mono">Titel</span> werden nicht überschrieben. Ergänzbare
@@ -825,16 +825,16 @@ export function TrackInspectorDrawer({
                 <h3 className="text-xs font-semibold text-slate-400">
                   Vorher / Nachher Tag-Diff (Original-Tags werden in rollback.json gesichert)
                 </h3>
-                <div className="overflow-x-auto border border-[#1F2737] rounded-md">
+                <div className="overflow-x-auto border border-studio-border rounded-md">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-[#0F141D] text-slate-400 border-b border-[#1F2737]">
+                    <thead className="bg-studio-sidebar text-slate-400 border-b border-studio-border">
                       <tr>
                         <th className="px-3.5 py-2.5 font-medium">Tag-Feld</th>
                         <th className="px-3.5 py-2.5 font-medium">Vorher (Original)</th>
                         <th className="px-3.5 py-2.5 font-medium">Nachher (Ziel)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1F2737] bg-[#0B0E14]">
+                    <tbody className="divide-y divide-studio-border bg-studio-bg">
                       {tagDiffRows.map((row) => {
                         const changed = row.before !== row.after && !row.locked;
                         return (
@@ -894,7 +894,7 @@ export function TrackInspectorDrawer({
               </div>
 
               {plan.wavMediaSkipped && (
-                <div className="bg-[#0B0E14] border border-amber-500/40 rounded-md p-3.5 text-xs text-amber-300">
+                <div className="bg-studio-bg border border-amber-500/40 rounded-md p-3.5 text-xs text-amber-300">
                   WAV-Embedding ist deaktiviert — Lyrics werden für diese WAV-Datei nicht in
                   ID3-Chunks geschrieben.
                 </div>
@@ -910,7 +910,7 @@ export function TrackInspectorDrawer({
                   value={lyricsDraft}
                   onChange={(e) => setLyricsDraft(e.target.value)}
                   placeholder="[00:15.40] Zeitstempel-Zeile oder reiner Songtext … (leer lassen für Instrumental)"
-                  className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] p-3.5 font-mono text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-sky-400"
+                  className="w-full rounded-md bg-studio-bg border border-studio-border p-3.5 font-mono text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-sky-400"
                 />
               </div>
 
@@ -927,7 +927,7 @@ export function TrackInspectorDrawer({
                     setLyricsSavedToast(true);
                     window.setTimeout(() => setLyricsSavedToast(false), 2000);
                   }}
-                  className="px-3 py-1.5 rounded-md border border-[#1F2737] text-xs text-slate-300 hover:bg-slate-800"
+                  className="px-3 py-1.5 rounded-md border border-studio-border text-xs text-slate-300 hover:bg-slate-800"
                 >
                   Als Instrumental markieren
                 </button>

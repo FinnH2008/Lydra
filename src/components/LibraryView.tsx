@@ -390,7 +390,7 @@ export function LibraryView({
       {hasCrashRecovery && (
         <section
           aria-label="Crash-Recovery"
-          className="bg-[#131822] border border-red-500/40 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+          className="bg-studio-surface border border-red-500/40 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
         >
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-sm font-semibold text-red-400">
@@ -416,7 +416,7 @@ export function LibraryView({
               <button
                 type="button"
                 onClick={onRollbackJournal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl border border-[#1F2737] bg-[#0B0E14] text-slate-200 text-xs font-medium hover:border-red-400 hover:text-red-300 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl border border-studio-border bg-studio-bg text-slate-200 text-xs font-medium hover:border-red-400 hover:text-red-300 whitespace-nowrap"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>Zurückrollen</span>
@@ -429,7 +429,7 @@ export function LibraryView({
       {/* 1. Sleek 3-Step Workflow Rail (compact, zero prose clutter) */}
       <section
         aria-label="Betriebsmodi"
-        className="bg-[#131822] border border-[#1F2737] rounded-2xl px-4 py-3.5 sm:px-5"
+        className="bg-studio-surface border border-studio-border rounded-2xl px-4 py-3.5 sm:px-5"
       >
         <div className="grid grid-cols-3 gap-2 sm:gap-4">
           {workflowSteps.map((step) => (
@@ -440,7 +440,7 @@ export function LibraryView({
                     ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                     : step.active
                       ? 'bg-sky-400/15 text-sky-300 border border-sky-400/40'
-                      : 'bg-[#0B0E14] text-slate-500 border border-[#1F2737]'
+                      : 'bg-studio-bg text-slate-500 border border-studio-border'
                 }`}
               >
                 {step.done ? <Check className="h-3.5 w-3.5" /> : step.num}
@@ -471,7 +471,7 @@ export function LibraryView({
           nextAction.mode !== 'done' &&
           tracks.length > 0 &&
           !queueBusy && (
-            <div className="mt-3.5 pt-3 border-t border-[#1F2737] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="mt-3.5 pt-3 border-t border-studio-border flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2 text-amber-300 min-w-0">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{nextAction.blockReason}</span>
@@ -490,7 +490,7 @@ export function LibraryView({
 
         {/* Contextual Pending Re-Run Callout (only when repaired tracks are waiting to be written & moved) */}
         {pendingReRunTracks.length > 0 && backendConnected && !queueBusy && (
-          <div className="mt-3.5 pt-3 border-t border-[#1F2737] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="mt-3.5 pt-3 border-t border-studio-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 text-emerald-300">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>
@@ -521,7 +521,7 @@ export function LibraryView({
         (queue.status === 'completed' && queueErrors.length === 0 ? (
           <section
             aria-label="Hintergrund-Queue"
-            className="bg-[#131822] border border-[#1F2737] rounded-2xl px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-2 text-xs"
+            className="bg-studio-surface border border-studio-border rounded-2xl px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-2 text-xs"
           >
             <div className="flex items-center gap-2 text-slate-200">
               <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
@@ -550,7 +550,7 @@ export function LibraryView({
         ) : (
           <section
             aria-label="Hintergrund-Queue"
-            className="bg-[#131822] border border-[#1F2737] rounded-2xl p-4 sm:p-5 space-y-3"
+            className="bg-studio-surface border border-studio-border rounded-2xl p-4 sm:p-5 space-y-3"
           >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">
@@ -605,7 +605,7 @@ export function LibraryView({
                 <button
                   type="button"
                   onClick={onPauseQueue}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-[#1F2737] bg-[#0B0E14] text-xs font-medium text-slate-200 hover:border-amber-400"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-studio-border bg-studio-bg text-xs font-medium text-slate-200 hover:border-amber-400"
                 >
                   <Pause className="h-3.5 w-3.5" />
                   <span>Pause</span>
@@ -624,7 +624,7 @@ export function LibraryView({
             </div>
           </div>
 
-          <div className="w-full h-2 bg-[#0B0E14] rounded-full overflow-hidden">
+          <div className="w-full h-2 bg-studio-bg rounded-full overflow-hidden">
             <div
               className={`h-full transition-transform duration-200 origin-left ${
                 queue.status === 'completed'
@@ -650,7 +650,7 @@ export function LibraryView({
           )}
 
           {queueErrors.length > 0 && (
-            <div className="pt-2.5 border-t border-[#1F2737] space-y-1">
+            <div className="pt-2.5 border-t border-studio-border space-y-1">
               {queueErrors.slice(-4).map((err) => (
                 <div key={err.id} className="text-xs text-amber-300/90 flex items-start gap-2 min-w-0">
                   <span className="font-mono text-amber-400 shrink-0">[{err.stage}]</span>
@@ -669,7 +669,7 @@ export function LibraryView({
         backendConnected ? (
           <section
             aria-label="Container bereit — Analyse manuell starten"
-            className="bg-[#131822] border border-[#1F2737] rounded-2xl p-6 space-y-5"
+            className="bg-studio-surface border border-studio-border rounded-2xl p-6 space-y-5"
           >
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="space-y-1.5">
@@ -687,7 +687,7 @@ export function LibraryView({
               <span className="font-mono text-xs text-emerald-400">Backend online</span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-b border-[#1F2737] py-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-b border-studio-border py-4 text-xs">
               <div className="space-y-1">
                 <div className="text-slate-500">Musikordner</div>
                 <div className="font-mono text-slate-100 break-all">
@@ -739,7 +739,7 @@ export function LibraryView({
                 type="button"
                 onClick={onCheckBackend}
                 disabled={backendChecking}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-[#1F2737] bg-[#0B0E14] text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl border border-studio-border bg-studio-bg text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${backendChecking ? 'animate-spin' : ''}`} />
                 <span>{backendChecking ? 'Prüfe …' : 'Status neu prüfen'}</span>
@@ -751,7 +751,7 @@ export function LibraryView({
             aria-label="Produktionsdaten laden"
             className="grid grid-cols-1 lg:grid-cols-2 gap-5"
           >
-            <div className="bg-[#131822] border border-[#1F2737] rounded-2xl p-6 flex flex-col justify-between gap-5">
+            <div className="bg-studio-surface border border-studio-border rounded-2xl p-6 flex flex-col justify-between gap-5">
               <div className="space-y-2">
                 <div className="flex items-center gap-2.5 text-slate-100">
                   <FolderInput className="h-5 w-5 text-sky-400 shrink-0" />
@@ -767,7 +767,7 @@ export function LibraryView({
               </div>
 
               {importingFiles ? (
-                <div className="bg-[#0B0E14] border border-[#1F2737] rounded-xl p-3.5 text-xs font-mono text-sky-300">
+                <div className="bg-studio-bg border border-studio-border rounded-xl p-3.5 text-xs font-mono text-sky-300">
                   Lese Dateien ein: {importProgressLabel}
                 </div>
               ) : (
@@ -783,7 +783,7 @@ export function LibraryView({
                   <button
                     type="button"
                     onClick={() => filesInputRef.current?.click()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl border border-[#1F2737] bg-[#0B0E14] text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl border border-studio-border bg-studio-bg text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
                   >
                     <span>Einzelne Dateien wählen</span>
                   </button>
@@ -791,7 +791,7 @@ export function LibraryView({
               )}
             </div>
 
-            <div className="bg-[#131822] border border-[#1F2737] rounded-2xl p-6 flex flex-col justify-between gap-5">
+            <div className="bg-studio-surface border border-studio-border rounded-2xl p-6 flex flex-col justify-between gap-5">
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 text-slate-100">
@@ -817,7 +817,7 @@ export function LibraryView({
                     value={backendUrl}
                     onChange={(e) => onBackendUrlChange(e.target.value)}
                     placeholder="z. B. http://192.168.1.10:7070"
-                    className="w-full min-h-[42px] rounded-xl bg-[#0B0E14] border border-[#1F2737] px-3.5 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                    className="w-full min-h-[42px] rounded-xl bg-studio-bg border border-studio-border px-3.5 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                   />
                 </div>
               </div>
@@ -827,7 +827,7 @@ export function LibraryView({
                   type="button"
                   onClick={onCheckBackend}
                   disabled={backendChecking}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl border border-[#1F2737] bg-[#0B0E14] text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl border border-studio-border bg-studio-bg text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${backendChecking ? 'animate-spin' : ''}`} />
                   <span>{backendChecking ? 'Prüfe …' : 'Verbindung prüfen'}</span>
@@ -848,14 +848,14 @@ export function LibraryView({
           {/* Unified Overview Card: 4 Clean KPI Metrics + 1 Single Consolidated Action Bar */}
           <section
             aria-label="Bibliotheks-Übersicht und Werkzeuge"
-            className="bg-[#131822] border border-[#1F2737] rounded-2xl overflow-hidden"
+            className="bg-studio-surface border border-studio-border rounded-2xl overflow-hidden"
           >
             {/* 4-Column Compact KPI Strip (2x2 on mobile, 4x1 on desktop) */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1F2737]">
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-studio-border">
               <button
                 type="button"
                 onClick={() => onFilterChange('all')}
-                className="p-4 sm:p-5 text-left hover:bg-[#19202D]/70 transition-colors"
+                className="p-4 sm:p-5 text-left hover:bg-studio-elevated/70 transition-colors"
               >
                 <div className="text-xs text-slate-400">Bibliothek</div>
                 <div className="mt-1 font-display text-2xl font-bold tabular-nums text-slate-50">
@@ -870,7 +870,7 @@ export function LibraryView({
               <button
                 type="button"
                 onClick={() => onFilterChange('review')}
-                className="p-4 sm:p-5 text-left hover:bg-[#19202D]/70 transition-colors"
+                className="p-4 sm:p-5 text-left hover:bg-studio-elevated/70 transition-colors"
               >
                 <div className="text-xs text-slate-400">In Review</div>
                 <div
@@ -888,7 +888,7 @@ export function LibraryView({
               <button
                 type="button"
                 onClick={() => onNavigateSection('duplicates')}
-                className="p-4 sm:p-5 text-left hover:bg-[#19202D]/70 transition-colors"
+                className="p-4 sm:p-5 text-left hover:bg-studio-elevated/70 transition-colors"
               >
                 <div className="text-xs text-slate-400">Duplikate</div>
                 <div className="mt-1 font-display text-2xl font-bold tabular-nums text-slate-50">
@@ -904,7 +904,7 @@ export function LibraryView({
               <button
                 type="button"
                 onClick={() => onNavigateSection('artists')}
-                className="p-4 sm:p-5 text-left hover:bg-[#19202D]/70 transition-colors"
+                className="p-4 sm:p-5 text-left hover:bg-studio-elevated/70 transition-colors"
               >
                 <div className="text-xs text-slate-400">Künstler-Check</div>
                 <div
@@ -923,7 +923,7 @@ export function LibraryView({
             </div>
 
             {/* Single Unified Action & Musik-ID Toolbar (replaces the old duplicated boxes!) */}
-            <div className="px-4 py-3.5 sm:px-5 border-t border-[#1F2737] bg-[#0F141D]/60 space-y-3">
+            <div className="px-4 py-3.5 sm:px-5 border-t border-studio-border bg-studio-sidebar/60 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-400 min-w-0">
                   <span className="font-mono text-slate-200 truncate">
@@ -947,7 +947,7 @@ export function LibraryView({
                       type="checkbox"
                       checked={config.keepReviewTracksInPlace}
                       onChange={(e) => onToggleKeepReviewInPlace(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
+                      className="h-3.5 w-3.5 rounded border-slate-600 bg-studio-bg accent-sky-400"
                     />
                     <span>Review am Ursprungsort belassen</span>
                   </label>
@@ -974,7 +974,7 @@ export function LibraryView({
                       type="button"
                       onClick={() => onRetagWithAudioId({ scope: 'all' })}
                       disabled={queueBusy}
-                      className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-[#1F2737] bg-[#131822] text-slate-200 text-xs font-medium hover:border-sky-400/60 disabled:opacity-50 whitespace-nowrap transition-colors"
+                      className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-studio-border bg-studio-surface text-slate-200 text-xs font-medium hover:border-sky-400/60 disabled:opacity-50 whitespace-nowrap transition-colors"
                     >
                       <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                       <span>Alle per Musik-ID ({tracks.length})</span>
@@ -998,7 +998,7 @@ export function LibraryView({
                         <button
                           type="button"
                           onClick={() => onRetryFailedLookups({ includeUnmatched: true })}
-                          className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F2737] bg-[#131822] text-slate-300 text-xs font-medium hover:border-amber-400/60 whitespace-nowrap transition-colors"
+                          className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-studio-border bg-studio-surface text-slate-300 text-xs font-medium hover:border-amber-400/60 whitespace-nowrap transition-colors"
                         >
                           <RefreshCw className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                           <span>Ohne Treffer ({unmatchedTracks.length})</span>
@@ -1011,7 +1011,7 @@ export function LibraryView({
                       type="button"
                       onClick={onCleanupEmptyDirs}
                       disabled={queueBusy}
-                      className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F2737] bg-[#131822] text-slate-300 text-xs font-medium hover:border-slate-500 hover:text-slate-100 disabled:opacity-50 whitespace-nowrap transition-colors"
+                      className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-studio-border bg-studio-surface text-slate-300 text-xs font-medium hover:border-slate-500 hover:text-slate-100 disabled:opacity-50 whitespace-nowrap transition-colors"
                     >
                       <Trash2 className="h-3.5 w-3.5 shrink-0" />
                       <span>Alt-Ordner aufräumen</span>
@@ -1021,7 +1021,7 @@ export function LibraryView({
                       type="button"
                       onClick={onRescanBackend}
                       disabled={queueBusy}
-                      className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F2737] bg-[#131822] text-slate-300 text-xs font-medium hover:border-slate-500 hover:text-slate-100 disabled:opacity-50 whitespace-nowrap transition-colors"
+                      className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-studio-border bg-studio-surface text-slate-300 text-xs font-medium hover:border-slate-500 hover:text-slate-100 disabled:opacity-50 whitespace-nowrap transition-colors"
                     >
                       <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                       <span>Neu scannen</span>
@@ -1032,7 +1032,7 @@ export function LibraryView({
                     <button
                       type="button"
                       onClick={() => folderInputRef.current?.click()}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F2737] bg-[#131822] text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-studio-border bg-studio-surface text-slate-200 text-xs font-medium hover:border-sky-400 whitespace-nowrap"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       <span>Ordner wechseln</span>
@@ -1040,7 +1040,7 @@ export function LibraryView({
                     <button
                       type="button"
                       onClick={onClearLoadedLibrary}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#1F2737] bg-[#131822] text-slate-400 text-xs font-medium hover:text-red-300 hover:border-red-400/50 whitespace-nowrap"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-studio-border bg-studio-surface text-slate-400 text-xs font-medium hover:text-red-300 hover:border-red-400/50 whitespace-nowrap"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>Leeren</span>
@@ -1050,7 +1050,7 @@ export function LibraryView({
               </div>
 
               {skippedMode2Tracks.length > 0 && !mode2Completed && (
-                <div className="pt-2.5 border-t border-[#1F2737] flex flex-wrap items-center justify-between gap-2 text-xs text-amber-300">
+                <div className="pt-2.5 border-t border-studio-border flex flex-wrap items-center justify-between gap-2 text-xs text-amber-300">
                   <span>
                     {skippedMode2Tracks.length} Track(s) mit offenem Künstlerkonflikt werden beim
                     Taggen übersprungen.
@@ -1077,14 +1077,14 @@ export function LibraryView({
                 onChange={(e) => onSearchChange(e.target.value)}
                 placeholder="Suche nach Titel, Künstler, Album, Pfad …"
                 aria-label="Bibliothek durchsuchen"
-                className="w-full min-h-[44px] rounded-xl bg-[#131822] border border-[#1F2737] pl-10 pr-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors"
+                className="w-full min-h-[44px] rounded-xl bg-studio-surface border border-studio-border pl-10 pr-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors"
               />
             </div>
 
             <div
               role="group"
               aria-label="Bibliotheksfilter"
-              className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1 bg-[#131822] border border-[#1F2737] rounded-xl p-1 max-w-full"
+              className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1 bg-studio-surface border border-studio-border rounded-xl p-1 max-w-full"
             >
               {filterButtons.map((btn) => {
                 const active = activeFilter === btn.id;
@@ -1100,7 +1100,7 @@ export function LibraryView({
                           : 'bg-sky-400/15 text-sky-300'
                         : btn.warn
                           ? 'text-amber-300/80 hover:text-amber-200 hover:bg-amber-400/10'
-                          : 'text-slate-400 hover:text-slate-100 hover:bg-[#19202D]'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-studio-elevated'
                     }`}
                   >
                     {btn.label}{' '}
@@ -1112,7 +1112,7 @@ export function LibraryView({
           </div>
 
           {/* 5. Track List (Clean Mobile Cards + High-Density Desktop Table) */}
-          <section className="bg-[#131822] border border-[#1F2737] rounded-2xl overflow-hidden">
+          <section className="bg-studio-surface border border-studio-border rounded-2xl overflow-hidden">
             {filteredTracks.length === 0 ? (
               <div className="py-14 px-6 text-center space-y-3">
                 <Disc3 className="h-7 w-7 text-slate-600 mx-auto" />
@@ -1133,7 +1133,7 @@ export function LibraryView({
             ) : (
               <>
                 {/* Mobile Touch-First Track List */}
-                <div className="md:hidden divide-y divide-[#1F2737]">
+                <div className="md:hidden divide-y divide-studio-border">
                   {visibleTracks.map((track) => {
                     const plan = trackPlans.get(track.id);
                     if (!plan) return null;
@@ -1171,13 +1171,13 @@ export function LibraryView({
                         type="button"
                         onClick={() => onSelectTrack(track.id)}
                         aria-label={`Details für ${track.title} öffnen`}
-                        className="w-full text-left px-4 py-3.5 flex items-center gap-3.5 hover:bg-[#19202D]/70 active:bg-[#19202D] transition-colors min-h-[72px]"
+                        className="w-full text-left px-4 py-3.5 flex items-center gap-3.5 hover:bg-studio-elevated/70 active:bg-studio-elevated transition-colors min-h-[72px]"
                       >
                         <div
                           className={`h-10 w-10 rounded-xl flex items-center justify-center font-mono text-[10px] font-semibold shrink-0 border ${
                             isLossless
                               ? 'bg-emerald-500/8 border-emerald-500/20 text-emerald-300'
-                              : 'bg-[#0B0E14] border-[#1F2737] text-slate-400'
+                              : 'bg-studio-bg border-studio-border text-slate-400'
                           }`}
                         >
                           {shortCodec}
@@ -1220,7 +1220,7 @@ export function LibraryView({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full min-w-[880px] table-fixed text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-[#0F141D] border-b border-[#1F2737] text-slate-400">
+                      <tr className="bg-studio-sidebar border-b border-studio-border text-slate-400">
                         <th className="w-[27%] py-3 pl-5 pr-3 font-medium">Track &amp; Album</th>
                         <th className="w-[16%] py-3 px-3 font-medium">Audioqualität</th>
                         <th className="w-[17%] py-3 px-3 font-medium">Medien &amp; Key</th>
@@ -1228,7 +1228,7 @@ export function LibraryView({
                         <th className="w-[12%] py-3 pl-3 pr-5 font-medium text-right">Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1F2737]">
+                    <tbody className="divide-y divide-studio-border">
                       {visibleTracks.map((track) => {
                         const plan = trackPlans.get(track.id);
                         if (!plan) return null;
@@ -1242,7 +1242,7 @@ export function LibraryView({
                         return (
                           <tr
                             key={track.id}
-                            className="hover:bg-[#19202D]/60 transition-colors group"
+                            className="hover:bg-studio-elevated/60 transition-colors group"
                           >
                             <td className="py-3 pl-5 pr-3">
                               <button
@@ -1255,7 +1255,7 @@ export function LibraryView({
                                   className={`h-8 w-8 rounded-lg flex items-center justify-center font-mono text-[9px] font-semibold shrink-0 border ${
                                     isLossless
                                       ? 'bg-emerald-500/8 border-emerald-500/20 text-emerald-300'
-                                      : 'bg-[#0B0E14] border-[#1F2737] text-slate-400'
+                                      : 'bg-studio-bg border-studio-border text-slate-400'
                                   }`}
                                 >
                                   {shortCodec}
@@ -1381,14 +1381,14 @@ export function LibraryView({
                 </div>
 
                 {filteredTracks.length > visibleTracks.length && (
-                  <div className="px-5 py-3.5 border-t border-[#1F2737] bg-[#0F141D]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="px-5 py-3.5 border-t border-studio-border bg-studio-sidebar/60 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <span className="font-mono text-slate-400 tabular-nums">
                       {visibleTracks.length} von {filteredTracks.length} Tracks
                     </span>
                     <button
                       type="button"
                       onClick={() => setVisibleCount((prev) => prev + 50)}
-                      className="px-4 py-2 min-h-[38px] rounded-xl border border-[#1F2737] bg-[#131822] text-sky-300 font-medium hover:border-sky-400 whitespace-nowrap"
+                      className="px-4 py-2 min-h-[38px] rounded-xl border border-studio-border bg-studio-surface text-sky-300 font-medium hover:border-sky-400 whitespace-nowrap"
                     >
                       Weitere 50 laden
                     </button>
@@ -1404,12 +1404,12 @@ export function LibraryView({
       {(companions.length > 0 || leftovers.length > 0) && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {companions.length > 0 && (
-            <section className="bg-[#131822] border border-[#1F2737] rounded-2xl overflow-hidden">
+            <section className="bg-studio-surface border border-studio-border rounded-2xl overflow-hidden">
               <button
                 type="button"
                 onClick={() => setCompanionsOpen((prev) => !prev)}
                 aria-expanded={companionsOpen}
-                className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#19202D]/50 transition-colors"
+                className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-studio-elevated/50 transition-colors"
               >
                 <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-slate-200">
                   <FolderOpen className="h-4 w-4 text-sky-400 shrink-0" />
@@ -1425,7 +1425,7 @@ export function LibraryView({
                 </div>
               </button>
               {companionsOpen && (
-                <div className="border-t border-[#1F2737] divide-y divide-[#1F2737] text-xs">
+                <div className="border-t border-studio-border divide-y divide-studio-border text-xs">
                   {companions.slice(0, visibleCompanionsCount).map((c) => (
                     <div key={c.id} className="px-5 py-3 flex items-center justify-between gap-4">
                       <div className="min-w-0">
@@ -1443,7 +1443,7 @@ export function LibraryView({
                     </div>
                   ))}
                   {companions.length > visibleCompanionsCount && (
-                    <div className="px-5 py-3 bg-[#0F141D]/60 flex items-center justify-between gap-3">
+                    <div className="px-5 py-3 bg-studio-sidebar/60 flex items-center justify-between gap-3">
                       <span className="font-mono text-slate-400">
                         {visibleCompanionsCount} von {companions.length}
                       </span>
@@ -1462,12 +1462,12 @@ export function LibraryView({
           )}
 
           {leftovers.length > 0 && (
-            <section className="bg-[#131822] border border-[#1F2737] rounded-2xl overflow-hidden">
+            <section className="bg-studio-surface border border-studio-border rounded-2xl overflow-hidden">
               <button
                 type="button"
                 onClick={() => setLeftoversOpen((prev) => !prev)}
                 aria-expanded={leftoversOpen}
-                className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#19202D]/50 transition-colors"
+                className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-studio-elevated/50 transition-colors"
               >
                 <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-slate-200">
                   <Film className="h-4 w-4 text-amber-400 shrink-0" />
@@ -1483,7 +1483,7 @@ export function LibraryView({
                 </div>
               </button>
               {leftoversOpen && (
-                <div className="border-t border-[#1F2737] divide-y divide-[#1F2737] text-xs">
+                <div className="border-t border-studio-border divide-y divide-studio-border text-xs">
                   {leftovers.slice(0, visibleLeftoversCount).map((item) => (
                     <div key={item.id} className="px-5 py-3 flex items-start justify-between gap-4">
                       <div className="min-w-0">
@@ -1505,7 +1505,7 @@ export function LibraryView({
                     </div>
                   ))}
                   {leftovers.length > visibleLeftoversCount && (
-                    <div className="px-5 py-3 bg-[#0F141D]/60 flex items-center justify-between gap-3">
+                    <div className="px-5 py-3 bg-studio-sidebar/60 flex items-center justify-between gap-3">
                       <span className="font-mono text-slate-400">
                         {visibleLeftoversCount} von {leftovers.length}
                       </span>
@@ -1526,7 +1526,7 @@ export function LibraryView({
       )}
 
       {/* Quiet Rollback-Journal Strip */}
-      <section className="bg-[#131822] border border-[#1F2737] rounded-2xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      <section className="bg-studio-surface border border-studio-border rounded-2xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-400 min-w-0">
           <span className="font-medium text-slate-200">Rollback-Journal</span>
           <span className="text-slate-600" aria-hidden="true">
@@ -1541,7 +1541,7 @@ export function LibraryView({
           <button
             type="button"
             onClick={onRollbackJournal}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-[#1F2737] bg-[#0B0E14] text-slate-200 font-medium hover:border-red-400 hover:text-red-300 whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-studio-border bg-studio-bg text-slate-200 font-medium hover:border-red-400 hover:text-red-300 whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Letzten Lauf zurückrollen</span>

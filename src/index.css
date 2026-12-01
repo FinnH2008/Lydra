@@ -9,25 +9,181 @@
   --color-studio-sidebar: #0f141d;
   --color-studio-surface: #131822;
   --color-studio-elevated: #19202d;
+  --color-studio-hover: #222c3d;
   --color-studio-border: #1f2737;
+  --color-studio-border-strong: #2a364b;
   --color-studio-accent: #38bdf8;
 }
 
 :root {
   color-scheme: dark;
-  --background: #0b0e14;
-  --surface: #131822;
-  --border: #1f2737;
-  --primary: #38bdf8;
+  --background: var(--color-studio-bg);
+  --surface: var(--color-studio-surface);
+  --border: var(--color-studio-border);
+  --primary: var(--color-sky-400);
+  --on-accent: #090b10;
+}
+
+/* ---------------------------------------------------------------------------
+   Theme 2: Hi-Fi Gold (Obsidian Black + Warm Audiophile Gold)
+   --------------------------------------------------------------------------- */
+:root[data-theme="hifi-gold"] {
+  color-scheme: dark;
+  --color-studio-bg: #070708;
+  --color-studio-sidebar: #0d0b08;
+  --color-studio-surface: #12100c;
+  --color-studio-elevated: #1b1710;
+  --color-studio-hover: #262015;
+  --color-studio-border: #2c2315;
+  --color-studio-border-strong: #46371e;
+  --color-studio-accent: #eab338;
+
+  --color-sky-200: #fce59f;
+  --color-sky-300: #f6cd63;
+  --color-sky-400: #eab338;
+  --color-sky-500: #ca911f;
+
+  --color-slate-50: #faf6ee;
+  --color-slate-100: #f3ecdf;
+  --color-slate-200: #e2d8c5;
+  --color-slate-300: #c7bba6;
+  --color-slate-400: #9f927d;
+  --color-slate-500: #776c5b;
+  --color-slate-600: #564d40;
+  --color-slate-700: #3d352a;
+  --color-slate-800: #241f17;
+  --color-slate-900: #15120d;
+  --on-accent: #100c05;
+}
+
+/* ---------------------------------------------------------------------------
+   Theme 3: OLED Mastering (Pitch-Black + Emerald)
+   --------------------------------------------------------------------------- */
+:root[data-theme="oled-emerald"] {
+  color-scheme: dark;
+  --color-studio-bg: #040507;
+  --color-studio-sidebar: #080a0d;
+  --color-studio-surface: #0d1114;
+  --color-studio-elevated: #141a1f;
+  --color-studio-hover: #1c242b;
+  --color-studio-border: #1c262b;
+  --color-studio-border-strong: #2a3940;
+  --color-studio-accent: #34d399;
+
+  --color-sky-200: #a7f3d0;
+  --color-sky-300: #6ee7b7;
+  --color-sky-400: #34d399;
+  --color-sky-500: #10b981;
+  --on-accent: #04130d;
+}
+
+/* ---------------------------------------------------------------------------
+   Theme 4: Vinyl Rose (Warm Dark Charcoal + Studio Crimson/Rose)
+   --------------------------------------------------------------------------- */
+:root[data-theme="vinyl-rose"] {
+  color-scheme: dark;
+  --color-studio-bg: #0e0a0d;
+  --color-studio-sidebar: #140e12;
+  --color-studio-surface: #181116;
+  --color-studio-elevated: #221820;
+  --color-studio-hover: #2d202a;
+  --color-studio-border: #31212b;
+  --color-studio-border-strong: #493140;
+  --color-studio-accent: #fb7185;
+
+  --color-sky-200: #fecdd3;
+  --color-sky-300: #fda4af;
+  --color-sky-400: #fb7185;
+  --color-sky-500: #f43f5e;
+  --on-accent: #18060a;
+}
+
+/* ---------------------------------------------------------------------------
+   Theme 5: Analog Violet (Deep Midnight Indigo + Electric Violet)
+   --------------------------------------------------------------------------- */
+:root[data-theme="midnight-violet"] {
+  color-scheme: dark;
+  --color-studio-bg: #090913;
+  --color-studio-sidebar: #0e0d1c;
+  --color-studio-surface: #131224;
+  --color-studio-elevated: #1c1a33;
+  --color-studio-hover: #262344;
+  --color-studio-border: #272445;
+  --color-studio-border-strong: #3c3766;
+  --color-studio-accent: #a78bfa;
+
+  --color-sky-200: #ddd6fe;
+  --color-sky-300: #c4b5fd;
+  --color-sky-400: #a78bfa;
+  --color-sky-500: #8b5cf6;
+  --on-accent: #0d081a;
+}
+
+/* ---------------------------------------------------------------------------
+   Theme 6: Studio Hell (Daylight High-Contrast Studio)
+   --------------------------------------------------------------------------- */
+:root[data-theme="studio-light"] {
+  color-scheme: light;
+  --color-studio-bg: #f3f5f9;
+  --color-studio-sidebar: #eaeff6;
+  --color-studio-surface: #ffffff;
+  --color-studio-elevated: #f1f5f9;
+  --color-studio-hover: #e2e8f0;
+  --color-studio-border: #d8e0ec;
+  --color-studio-border-strong: #bcc8da;
+  --color-studio-accent: #0284c7;
+
+  --color-sky-200: #0369a1;
+  --color-sky-300: #0284c7;
+  --color-sky-400: #0284c7;
+  --color-sky-500: #0369a1;
+
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-amber-200: #b45309;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-indigo-300: #4338ca;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+
+  --color-slate-50: #0f172a;
+  --color-slate-100: #1e293b;
+  --color-slate-200: #334155;
+  --color-slate-300: #475569;
+  --color-slate-400: #64748b;
+  --color-slate-500: #64748b;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #e2e8f0;
+  --color-slate-900: #f1f5f9;
+  --on-accent: #ffffff;
+}
+
+/* Ensure crisp foreground text on primary accent buttons in Studio Light and custom dark accents */
+:root[data-theme="studio-light"] .bg-sky-400,
+:root[data-theme="studio-light"] .bg-emerald-400,
+:root[data-theme="studio-light"] .bg-amber-400 {
+  color: #ffffff;
+}
+
+:root[data-custom-accent="true"] .bg-sky-400 {
+  color: var(--on-accent);
+}
+
+/* Subtle audiophile warm glow on Hi-Fi Gold primary buttons */
+:root[data-theme="hifi-gold"] .bg-sky-400 {
+  box-shadow: 0 0 18px color-mix(in srgb, var(--color-sky-400) 28%, transparent);
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: var(--background);
-  color: #f1f5f9;
+  background-color: var(--color-studio-bg);
+  color: var(--color-slate-100);
   letter-spacing: 0.005em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
 h1,

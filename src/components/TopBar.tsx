@@ -1,10 +1,14 @@
 import { Menu, Play, RefreshCw } from 'lucide-react';
 import { NextModeAction } from '../engine/classifierAndPlanner';
+import { ThemePreference } from '../engine/theme';
 import { NavSectionId } from './Sidebar';
+import { ThemeSwitcherButton } from './ThemeSwitcherButton';
 
 interface TopBarProps {
   activeSection: NavSectionId;
   nextAction: NextModeAction;
+  themePreference: ThemePreference;
+  onChangeTheme: (next: ThemePreference) => void;
   onTriggerPrimaryAction: () => void;
   onOpenMobileMenu: () => void;
 }
@@ -21,17 +25,19 @@ const SECTION_TITLES: Record<NavSectionId, { desktop: string; mobile: string }> 
 export function TopBar({
   activeSection,
   nextAction,
+  themePreference,
+  onChangeTheme,
   onTriggerPrimaryAction,
   onOpenMobileMenu,
 }: TopBarProps) {
   return (
-    <header className="sticky top-0 z-30 h-14 lg:h-16 bg-[#0B0E14]/90 backdrop-blur-md border-b border-[#1F2737] px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-4 lg:gap-8">
+    <header className="sticky top-0 z-30 h-14 lg:h-16 bg-studio-bg/90 backdrop-blur-md border-b border-studio-border px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-4 lg:gap-8">
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Menü öffnen"
-          className="lg:hidden min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-xl text-slate-300 hover:bg-[#19202D] active:bg-[#222C3D] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-sky-400 shrink-0"
+          className="lg:hidden min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-xl text-slate-300 hover:bg-studio-elevated active:bg-studio-hover transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-sky-400 shrink-0"
         >
           <Menu className="h-5 w-5" />
         </button>
@@ -50,8 +56,14 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Single primary contextual CTA strictly reflecting the next pipeline step */}
-      <div className="flex items-center shrink-0">
+      {/* Theme Switcher + Single primary contextual CTA */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        <ThemeSwitcherButton
+          preference={themePreference}
+          onChangeTheme={onChangeTheme}
+          compactLabel
+        />
+
         <button
           type="button"
           onClick={onTriggerPrimaryAction}
@@ -62,7 +74,7 @@ export function TopBar({
               ? nextAction.mode === 'rerun'
                 ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300 cursor-pointer'
                 : 'bg-sky-400 text-slate-950 hover:bg-sky-300 cursor-pointer'
-              : 'bg-[#131822] text-slate-400 border border-[#1F2737] cursor-not-allowed'
+              : 'bg-studio-surface text-slate-400 border border-studio-border cursor-not-allowed'
           }`}
         >
           {nextAction.mode === 'rerun' ? (
