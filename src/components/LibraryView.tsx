@@ -18,7 +18,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { NextModeAction } from '../engine/classifierAndPlanner';
+import {
+  formatSpeedReverbLabel,
+  isSlowedOrReverbTrack,
+  NextModeAction,
+} from '../engine/classifierAndPlanner';
 import { formatCodecLabel } from '../engine/codecAndSanitizer';
 import {
   AnalysisReport,
@@ -39,6 +43,7 @@ export type LibraryFilterId =
   | 'lossy_high'
   | 'lossy_low'
   | 'dj_remix'
+  | 'slowed_reverb'
   | 'review'
   | 'lookup_failed'
   | 'conflicts';
@@ -202,6 +207,11 @@ export function LibraryView({
     [tracks]
   );
 
+  const slowedReverbCount = useMemo(
+    () => tracks.filter((t) => isSlowedOrReverbTrack(t)).length,
+    [tracks]
+  );
+
   const reviewTotalCount = report.reviewLosslessCount + report.reviewLossyCount;
   const lossyTotalCount = report.lossyHighCount + report.lossyLowCount;
 
@@ -215,6 +225,7 @@ export function LibraryView({
       if (activeFilter === 'lossy_high' && plan.codecQuality !== 'lossy_high') return false;
       if (activeFilter === 'lossy_low' && plan.codecQuality !== 'lossy_low') return false;
       if (activeFilter === 'dj_remix' && plan.classification !== 'dj_remix') return false;
+      if (activeFilter === 'slowed_reverb' && !isSlowedOrReverbTrack(track)) return false;
       if (
         activeFilter === 'review' &&
         plan.classification !== 'review_low_confidence' &&
@@ -243,10 +254,12 @@ export function LibraryView({
         String(plan.resolvedAlbumArtist ?? '').toLowerCase().includes(q) ||
         String(track.album ?? '').toLowerCase().includes(q) ||
         String(track.fileName ?? '').toLowerCase().includes(q) ||
+        String(track.sourceDir ?? '').toLowerCase().includes(q) ||
         String(track.codec ?? '').toLowerCase().includes(q) ||
         String(track.camelotKey ?? '').toLowerCase().includes(q) ||
         String(plan.targetRelativePath ?? '').toLowerCase().includes(q) ||
-        String(track.lookupError ?? '').toLowerCase().includes(q)
+        String(track.lookupError ?? '').toLowerCase().includes(q) ||
+        String(formatSpeedReverbLabel(track) ?? '').toLowerCase().includes(q)
       );
     });
   }, [tracks, trackPlans, activeFilter, searchQuery]);
@@ -265,6 +278,9 @@ export function LibraryView({
       : []),
     ...(report.djRemixCount > 0
       ? [{ id: 'dj_remix' as LibraryFilterId, label: 'DJ-Remixes', count: report.djRemixCount }]
+      : []),
+    ...(slowedReverbCount > 0
+      ? [{ id: 'slowed_reverb' as LibraryFilterId, label: 'Slowed / Reverb', count: slowedReverbCount }]
       : []),
     {
       id: 'review',
@@ -1144,7 +1160,7 @@ export function LibraryView({
                     const classLabel = plan.isDuplicateToMove
                       ? 'Duplikat'
                       : plan.classification === 'dj_remix'
-                        ? 'DJ-Remix'
+                        ? (formatSpeedReverbLabel(track) ?? 'DJ-Remix')
                         : plan.classification === 'review_no_release_match'
                           ? 'Review'
                           : plan.classification === 'review_low_confidence'
@@ -1322,7 +1338,7 @@ export function LibraryView({
                                   {plan.isDuplicateToMove
                                     ? 'Duplikat → _Duplikate'
                                     : plan.classification === 'dj_remix'
-                                      ? 'DJ-Remix'
+                                      ? (formatSpeedReverbLabel(track) ?? 'DJ-Remix')
                                       : plan.classification === 'review_no_release_match'
                                         ? 'Review (kein Match)'
                                         : plan.classification === 'review_low_confidence'

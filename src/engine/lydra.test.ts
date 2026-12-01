@@ -13,8 +13,11 @@ import {
 import {
   compareDuplicateCandidates,
   computeNextModeAction,
+  detectSpeedReverbVariants,
   evaluateLibraryPlan,
+  formatSpeedReverbLabel,
   isCompilationAlbumGroup,
+  isSlowedOrReverbTrack,
   selectBestAlbumRelease,
 } from './classifierAndPlanner';
 import { generateDockerBundle } from './dockerGenerator';
@@ -1182,6 +1185,180 @@ test('Empty album names fall back cleanly to Singles & Lose Tracks and companion
   assert.ok(!target.includes('2020 - /'), `Empty album dash leak in: ${target}`);
   const compTarget = plan.evaluatedCompanions[0]?.targetPath ?? '';
   assert.ok(compTarget.endsWith('/cover_front_.jpg'), `Unsanitized companion target: ${compTarget}`);
+});
+
+test('Slowed/Reverb/Sped-Up/Nightcore/8D detection matches edit formats without false positives', () => {
+  assert.deepEqual(detectSpeedReverbVariants('Blinding Lights (Slowed + Reverb)'), ['slowed']);
+  assert.deepEqual(detectSpeedReverbVariants('song_super_slowed_reverb.mp3'), ['slowed']);
+  assert.deepEqual(detectSpeedReverbVariants('Midnight City - Reverb'), ['slowed']);
+  assert.deepEqual(detectSpeedReverbVariants('Song [Reverbed]'), ['slowed']);
+  assert.deepEqual(detectSpeedReverbVariants('Song (Chopped & Screwed)'), ['slowed']);
+  assert.deepEqual(detectSpeedReverbVariants('Song (Daycore)'), ['slowed']);
+  assert.deepEqual(detectSpeedReverbVariants('Song (Sped Up)'), ['sped_up']);
+  assert.deepEqual(detectSpeedReverbVariants('Song_Nightcore.mp3'), ['sped_up']);
+  assert.deepEqual(detectSpeedReverbVariants('Song (8D Audio)'), ['fx_edit']);
+  assert.deepEqual(detectSpeedReverbVariants('Song (Bass Boosted)'), ['fx_edit']);
+
+  // No false positives on regular song titles or standard remixes
+  assert.deepEqual(detectSpeedReverbVariants('Reverb Nation'), []);
+  assert.deepEqual(detectSpeedReverbVariants('Spring Reverb'), []);
+  assert.deepEqual(detectSpeedReverbVariants('Slow Down'), []);
+  assert.deepEqual(detectSpeedReverbVariants('Aerodynamic (Daft Punk Remix)'), []);
+
+  const folderDetected = makeTrack({
+    id: 'sr-folder',
+    artist: 'The Weeknd',
+    title: 'Blinding Lights',
+    album: '',
+    fileName: 'blinding_lights.mp3',
+    sourceDir: 'Downloads/Slowed & Reverb',
+    sourceRelativePath: 'Downloads/Slowed & Reverb/blinding_lights.mp3',
+  });
+  assert.equal(isSlowedOrReverbTrack(folderDetected), true);
+  assert.equal(formatSpeedReverbLabel(folderDetected), 'Slowed / Reverb');
+});
+
+test('Slowed & Reverb edit is detached as protected dj_remix even with studio match and never duplicates studio original', () => {
+  const relAfterHours: AlbumReleaseCandidate = {
+    releaseId: 'mb-rel-after-hours',
+    title: 'After Hours',
+    albumArtist: 'The Weeknd',
+    year: '2020',
+    country: 'US',
+    format: 'Digital Media',
+    trackCount: 14,
+    isCompilation: false,
+    isRemixAlbum: false,
+    matchScore: 0.96,
+    tracklist: [{ position: 9, title: 'Blinding Lights', durationSec: 200 }],
+  };
+
+  const studio = makeTrack({
+    id: 'studio-bl',
+    artist: 'The Weeknd',
+    albumArtist: 'The Weeknd',
+    title: 'Blinding Lights',
+    album: 'After Hours',
+    year: '2020',
+    trackNumber: '09',
+    durationSec: 200,
+    sourceDir: 'The Weeknd/After Hours',
+    sourceRelativePath: 'The Weeknd/After Hours/09 - Blinding Lights.flac',
+    mbRecordingId: 'mb-rec-bl',
+    acoustidId: 'ac-bl',
+    acoustidConfidence: 0.97,
+    matchedRelease: relAfterHours,
+    inMatchedReleaseTracklist: true,
+    matchedReleaseTrackPos: 9,
+  });
+
+  // Even if an older scan attached the studio release / high confidence / MBID,
+  // the Slowed + Reverb variant must be protected as dj_remix and isolated from duplicates.
+  const slowedEdit = makeTrack({
+    id: 'slowed-bl',
+    artist: 'The Weeknd',
+    albumArtist: 'The Weeknd',
+    title: 'Blinding Lights (Slowed + Reverb)',
+    album: 'After Hours',
+    year: '2020',
+    trackNumber: '09',
+    durationSec: 200,
+    codec: 'mp3',
+    extension: '.mp3',
+    bitDepth: null,
+    bitrateKbps: 320,
+    sourceDir: 'The Weeknd/After Hours',
+    sourceRelativePath: 'The Weeknd/After Hours/Blinding Lights (Slowed + Reverb).mp3',
+    fileName: 'Blinding Lights (Slowed + Reverb).mp3',
+    mbRecordingId: 'mb-rec-bl',
+    acoustidId: 'ac-bl',
+    acoustidConfidence: 0.95,
+    matchedRelease: relAfterHours,
+    inMatchedReleaseTracklist: true,
+    matchedReleaseTrackPos: 9,
+  });
+
+  const unmatchedSpedUp = makeTrack({
+    id: 'sped-up-loose',
+    artist: 'The Weeknd',
+    albumArtist: 'The Weeknd',
+    title: 'Starboy (Sped Up)',
+    album: 'TikTok Edits',
+    sourceDir: 'TikTok Edits',
+    sourceRelativePath: 'TikTok Edits/Starboy (Sped Up).mp3',
+    fileName: 'Starboy (Sped Up).mp3',
+    codec: 'mp3',
+    extension: '.mp3',
+    bitDepth: null,
+    bitrateKbps: 320,
+    matchedRelease: null,
+    inMatchedReleaseTracklist: false,
+    acoustidConfidence: 0.4,
+  });
+
+  const plan = evaluateLibraryPlan(
+    [studio, slowedEdit, unmatchedSpedUp],
+    [],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  assert.equal(plan.trackPlans.get('studio-bl')?.classification, 'album_track');
+  assert.equal(plan.trackPlans.get('slowed-bl')?.classification, 'dj_remix');
+  assert.ok(plan.trackPlans.get('slowed-bl')?.targetRelativePath.startsWith('DJ-Remixes/'));
+  assert.equal(plan.trackPlans.get('sped-up-loose')?.classification, 'dj_remix');
+  assert.ok(plan.trackPlans.get('sped-up-loose')?.targetRelativePath.startsWith('DJ-Remixes/'));
+  // Studio original and Slowed + Reverb edit MUST NOT be grouped as duplicates
+  assert.equal(plan.duplicateGroups.length, 0);
+});
+
+test('Official Slowed & Reverb release matching track variant stays album_track', () => {
+  const officialSlowedRelease: AlbumReleaseCandidate = {
+    releaseId: 'mb-rel-official-slowed',
+    title: 'Blinding Lights (Slowed + Reverb)',
+    albumArtist: 'The Weeknd',
+    year: '2023',
+    country: 'XW',
+    format: 'Digital Media',
+    trackCount: 1,
+    isCompilation: false,
+    isRemixAlbum: true,
+    matchScore: 0.95,
+    tracklist: [{ position: 1, title: 'Blinding Lights (Slowed + Reverb)', durationSec: 238 }],
+  };
+
+  const officialSlowedTrack = makeTrack({
+    id: 'official-slowed',
+    artist: 'The Weeknd',
+    albumArtist: 'The Weeknd',
+    title: 'Blinding Lights (Slowed + Reverb)',
+    album: 'Blinding Lights (Slowed + Reverb)',
+    year: '2023',
+    trackNumber: '01',
+    durationSec: 238,
+    sourceDir: 'OfficialSlowed',
+    sourceRelativePath: 'OfficialSlowed/01 - Blinding Lights (Slowed + Reverb).flac',
+    fileName: '01 - Blinding Lights (Slowed + Reverb).flac',
+    mbRecordingId: 'mb-rec-official-slowed',
+    acoustidConfidence: 0.95,
+    matchedRelease: officialSlowedRelease,
+    inMatchedReleaseTracklist: true,
+    matchedReleaseTrackPos: 1,
+  });
+
+  const plan = evaluateLibraryPlan(
+    [officialSlowedTrack],
+    [],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  assert.equal(plan.trackPlans.get('official-slowed')?.classification, 'album_track');
+  assert.ok(plan.trackPlans.get('official-slowed')?.targetRelativePath.startsWith('Lossless/'));
 });
 
 

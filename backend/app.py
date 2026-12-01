@@ -1384,11 +1384,78 @@ _AUDIOBOOK_TITLE_RE = re.compile(
     r"\b(hoerspiel|hörspiel|audiobook|folge\s*\d+|kapitel\s*\d+|teil\s*\d+|geschichten|kinderlieder|pj\s*masks|benjamin\s*bluemchen|bibi\s*blocksberg|die\s*drei\s*\?{3})\b",
     re.IGNORECASE,
 )
+_SLOWED_VARIANT_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:super|ultra|mega|extra|hyper|extreme)\s+)?slowed\b"
+    r"|\bs\s+l\s+o\s+w\s+e\s+d\b"
+    r"|\breverbed\b"
+    r"|[\(\[\-\+&\/]\s*(?:(?:with|w\/|plus)\s+)?(?:(?:heavy|deep|hall|ethereal|extra|super|ultra)\s+)?reverb\b"
+    r"|\b(?:with|w\/|plus)\s+(?:(?:heavy|deep|hall|ethereal|extra)\s+)?reverb\b"
+    r"|\breverb\s+(?:version|edit|mix|remix|edition|audio|only|boost(?:ed)?|cut|lab|vibes|tunes)\b"
+    r"|\bdaycore\b"
+    r"|\banti[\s\-]?nightcore\b"
+    r"|\bchopped\s*(?:and|&|\+|n|'n')\s*screwed\b"
+    r"|\bscrewed\s*(?:and|&|\+|n|'n')\s*chopped\b"
+    r"|\bchopped\s+not\s+slopped\b"
+    r"|\b(?:pitched|pitch)\s+down\b"
+    r"|\b(?:down[\s\-]?pitched|low[\s\-]?pitched)\b"
+    r"|[\(\[\-]\s*muffled\b"
+    r")",
+    re.IGNORECASE,
+)
+_SPED_UP_VARIANT_RE = re.compile(
+    r"(?:"
+    r"\bsped[\s\-]*up\b"
+    r"|\bspeed[\s\-]*up\b"
+    r"|\bnightcore\b"
+    r"|\b(?:pitched|pitch)\s+up\b"
+    r"|\b(?:up[\s\-]?pitched|high[\s\-]?pitched)\b"
+    r"|\bfast(?:er)?\s+(?:version|edit|mix|remix)\b"
+    r")",
+    re.IGNORECASE,
+)
+_FX_EDIT_VARIANT_RE = re.compile(
+    r"(?:"
+    r"\b(?:8d|16d|32d)\s*(?:audio|music|sound|version|edit|mix|remix|surround|tunes|vibes|beats|nation)\b"
+    r"|[\(\[\-]\s*(?:8d|16d|32d)\s*[\)\]]"
+    r"|\bbass[\s\-]*boost(?:ed)?\b"
+    r"|\bdoomer\s+(?:version|edit|mix|wave)\b"
+    r"|\b(?:tiktok|tik\s*tok)\s+(?:version|edit|remix|speed|slowed)\b"
+    r")",
+    re.IGNORECASE,
+)
 _FEAT_SPLIT_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|with|x)\s+", re.IGNORECASE)
 _QUERY_CLEAN_PARENS_RE = re.compile(
     r"\s*[\(\[](?:remaster(?:ed)?(?:\s+\d{4})?|deluxe(?:\s+edition)?|explicit|clean|official\s+(?:video|audio|lyric\s+video)|hd|hq|feat\.?[^\)\]]*|ft\.?[^\)\]]*|radio\s+version|album\s+version|bonus\s+track)[\)\]]",
     re.IGNORECASE,
 )
+
+
+def _normalize_variant_text(text: str) -> str:
+    raw = unicodedata.normalize("NFKD", str(text or ""))
+    stripped = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[_.\u2013\u2014]+", " ", stripped.lower())
+
+
+def _detect_speed_reverb_variants(text: str) -> frozenset[str]:
+    """Erkennt Slowed/Reverb-, Sped-Up/Nightcore- und 8D/Bass-Boosted-Varianten
+    ohne Fehlalarme bei normalen Titeln (z. B. 'Reverb Nation' oder 'Slow Down')."""
+    norm = _normalize_variant_text(text)
+    if not norm.strip():
+        return frozenset()
+    found: set[str] = set()
+    if _SLOWED_VARIANT_RE.search(norm):
+        found.add("slowed")
+    if _SPED_UP_VARIANT_RE.search(norm):
+        found.add("sped_up")
+    if _FX_EDIT_VARIANT_RE.search(norm):
+        found.add("fx_edit")
+    return frozenset(found)
+
+
+def _is_speed_reverb_mismatch(orig_blob: str, cand_blob: str) -> bool:
+    """Bidirektionaler Schutz gegen Slowed-/Reverb-/Sped-Up-/Nightcore-/8D-Fehlmatches."""
+    return _detect_speed_reverb_variants(orig_blob) != _detect_speed_reverb_variants(cand_blob)
 
 
 def _norm_cmp(text: str) -> str:
@@ -1479,12 +1546,18 @@ def _score_text_candidate(
     sec_types: Optional[List[str]] = None,
     cand_album: str = "",
     orig_album: str = "",
+    orig_context: str = "",
 ) -> float:
     """Kalibrierte Verifikation fuer Text-Treffer (MusicBrainz / Discogs / Deezer).
-    Verhindert Fehl-Tags (z. B. Hoerspiele wie PJ Masks oder falscher Interpret)."""
+    Verhindert Fehl-Tags (z. B. Hoerspiele, Slowed/Reverb/Sped-Up-Mismatches oder falsche Interpreten)."""
     if _is_audiobook_or_spokenword(
         sec_types or [], cand_artist, cand_title, cand_album, orig_artist, orig_album
     ):
+        return 0.0
+
+    orig_variant_blob = f"{orig_artist} {orig_title} {orig_album} {orig_context}"
+    cand_variant_blob = f"{cand_artist} {cand_title} {cand_album}"
+    if _is_speed_reverb_mismatch(orig_variant_blob, cand_variant_blob):
         return 0.0
 
     title_sim = max(
@@ -1535,11 +1608,14 @@ def _pick_best_mb_releases(
     track_dur: int,
     base_score: float,
     orig_artist: str = "",
+    orig_title: str = "",
+    orig_context: str = "",
 ) -> List[Dict[str, Any]]:
     """Bewertet alle MusicBrainz-Releases statt blind releases[0] zu nehmen."""
     expect_comp = bool(
         re.search(r"\b(hits|sampler|various|best of|compilation|charts|bravo|now that)\b", track_album or "", re.IGNORECASE)
     )
+    orig_variant_blob = f"{orig_artist or mb_artist} {orig_title or mb_title} {track_album} {orig_context}"
     scored: List[Tuple[float, Dict[str, Any]]] = []
     seen_ids = set()
 
@@ -1555,10 +1631,16 @@ def _pick_best_mb_releases(
 
         if _is_audiobook_or_spokenword(sec_types, mb_artist, mb_title, rel_title, orig_artist or mb_artist, track_album):
             continue
+        if _is_speed_reverb_mismatch(orig_variant_blob, f"{mb_artist} {mb_title} {rel_title}"):
+            continue
 
         status = str(rel.get("status") or "").lower()
         is_comp = "compilation" in sec_types or primary_type == "compilation"
-        is_remix = "remix" in sec_types or "remix" in rel_title.lower()
+        is_remix = (
+            "remix" in sec_types
+            or "remix" in rel_title.lower()
+            or bool(_detect_speed_reverb_variants(rel_title))
+        )
         rel_date = str(rel.get("date") or "")[:4]
 
         rank = base_score
@@ -1633,8 +1715,11 @@ def _pick_best_acoustid_recording(
     file_duration: int,
     hint_artist: str = "",
     hint_title: str = "",
+    orig_variant_blob: str = "",
 ) -> Optional[Dict[str, Any]]:
-    """Waehlt aus allen AcoustID-Recordings den saubersten Treffer (Dauer + Release-Qualitaet)."""
+    """Waehlt aus allen AcoustID-Recordings den saubersten Treffer (Dauer + Release-Qualitaet + Varianten-Schutz)."""
+    check_variants = bool(orig_variant_blob.strip() or hint_title.strip() or hint_artist.strip())
+    orig_check = orig_variant_blob if orig_variant_blob.strip() else f"{hint_artist} {hint_title}"
     best_rec: Optional[Dict[str, Any]] = None
     best_rank = -999.0
     for rec in recordings or []:
@@ -1646,13 +1731,25 @@ def _pick_best_acoustid_recording(
         rgs = rec.get("releasegroups") or []
         sec_all: List[str] = []
         has_album_rg = False
+        compatible_rgs = 0
         for rg in rgs:
             sec = [str(s).lower() for s in (rg.get("secondarytypes") or [])]
             sec_all.extend(sec)
-            if str(rg.get("type") or "").lower() == "album" and "compilation" not in sec:
-                has_album_rg = True
+            rg_title = str(rg.get("title") or "")
+            rg_compatible = not check_variants or not _is_speed_reverb_mismatch(
+                orig_check, f"{rec_artist} {rec_title} {rg_title}"
+            )
+            if rg_compatible:
+                compatible_rgs += 1
+                if str(rg.get("type") or "").lower() == "album" and "compilation" not in sec:
+                    has_album_rg = True
         if _is_audiobook_or_spokenword(sec_all, rec_artist, rec_title, "", hint_artist, ""):
             continue
+        if check_variants:
+            if _is_speed_reverb_mismatch(orig_check, f"{rec_artist} {rec_title}"):
+                continue
+            if rgs and compatible_rgs == 0:
+                continue
 
         rank = 0.0
         rec_dur = int(round(float(rec.get("duration") or 0)))
@@ -1666,7 +1763,7 @@ def _pick_best_acoustid_recording(
                 rank -= 4.0
         if has_album_rg:
             rank += 2.0
-        rank += min(2.0, len(rgs) * 0.25)
+        rank += min(2.0, (compatible_rgs if rgs else len(rgs)) * 0.25)
         if hint_artist and not _is_unknown_artist(hint_artist):
             rank += _token_similarity(hint_artist, rec_artist) * 1.2
         if hint_title:
@@ -1755,6 +1852,7 @@ def _score_discogs_candidate(
     d_artist: str,
     d_album: str,
     tracklist: Optional[List[Dict[str, Any]]] = None,
+    orig_context: str = "",
 ) -> Tuple[float, Optional[Dict[str, Any]]]:
     """Streng verifizierte Bewertung fuer Discogs-Releases:
     Prueft echte Kuenstler- und Album-/Tracklisten-Uebereinstimmung statt Blind-Matching."""
@@ -1787,6 +1885,7 @@ def _score_discogs_candidate(
                 0.90,
                 cand_album=d_album,
                 orig_album=orig_album,
+                orig_context=orig_context,
             )
             if orig_album and _token_similarity(orig_album, d_album) >= 0.70 and sc > 0:
                 sc = min(0.96, round(sc + 0.04, 2))
@@ -1800,6 +1899,12 @@ def _score_discogs_candidate(
                     "durationSec": cand_dur or orig_duration,
                 }
         return best_trk_score, best_trk
+
+    if _is_speed_reverb_mismatch(
+        f"{orig_artist} {orig_title} {orig_album} {orig_context}",
+        f"{d_artist} {d_album}",
+    ):
+        return 0.0, None
 
     # Ohne Trackliste: nur akzeptieren, wenn Album oder Single-Titel wirklich uebereinstimmt
     album_sim = _token_similarity(orig_album, d_album) if orig_album else 0.0
@@ -1893,6 +1998,25 @@ async def lookup_track_metadata(
 
     full_path = safe_resolve_under_music(track["sourceRelativePath"])
 
+    orig_tags = track.get("originalTags") or {}
+    orig_context_parts = [
+        str(orig_tags.get("artist") or "").strip(),
+        str(orig_tags.get("title") or "").strip(),
+        str(orig_tags.get("album") or "").strip(),
+        str(track.get("fileName") or "").strip(),
+        str(track.get("sourceDir") or "").strip(),
+    ]
+    orig_context = " ".join(p for p in orig_context_parts if p)
+    orig_variant_blob = " ".join(p for p in [artist, title, album, orig_context] if p)
+    orig_variants = _detect_speed_reverb_variants(orig_variant_blob)
+    has_untagged_mystery_audio = (
+        use_audio_id
+        and not orig_variants
+        and _is_unknown_artist(artist)
+        and (not title or title.lower() in ("unbekannt", "unknown", "track"))
+    )
+    active_orig_context = "" if has_untagged_mystery_audio else orig_context
+
     # 5a-1. AcoustID Chromaprint Audio-Fingerprint (echte Wellenform-Erkennung via fpcalc)
     if ACOUSTID_API_KEY and (use_audio_id or not acoustid_id or force_refresh):
         fp_cache_key = hashlib.sha1(
@@ -1901,38 +2025,43 @@ async def lookup_track_metadata(
         fp_cached = None if force_refresh else cache_get("fingerprint", fp_cache_key)
         if fp_cached is not None:
             cache_hit = True
-            acoustid_id = fp_cached.get("acoustidId")
-            if fp_cached.get("mbRecordingId"):
-                mb_recording_id = fp_cached["mbRecordingId"]
-            if fp_cached.get("score"):
-                sc = float(fp_cached["score"])
-                if sc >= threshold:
-                    confidence = max(confidence, sc)
-                    audio_id_verified = True
-            if isinstance(fp_cached.get("release"), dict):
-                acoustid_fallback_release = fp_cached["release"]
-            if fp_cached.get("artist") and fp_cached.get("title"):
-                verified_artist = fp_cached["artist"]
-                verified_title = fp_cached["title"]
-                if fp_cached.get("album"):
-                    verified_album = fp_cached["album"]
-                candidates.append(
-                    {
-                        "provider": "musicbrainz",
-                        "artist": verified_artist,
-                        "albumArtist": (
-                            acoustid_fallback_release["albumArtist"]
-                            if acoustid_fallback_release
-                            else verified_artist
-                        ),
-                        "title": verified_title,
-                        "album": verified_album,
-                        "year": verified_year,
-                        "confidence": round(float(fp_cached.get("score") or 0.0), 2),
-                        "mbRecordingId": mb_recording_id,
-                        "notes": "Chromaprint Audio-Fingerprint via AcoustID (Cache)",
-                    }
-                )
+            fp_cand_blob = f"{fp_cached.get('artist') or ''} {fp_cached.get('title') or ''} {fp_cached.get('album') or ''}"
+            fp_variant_ok = has_untagged_mystery_audio or not _is_speed_reverb_mismatch(
+                orig_variant_blob, fp_cand_blob
+            )
+            if fp_variant_ok:
+                acoustid_id = fp_cached.get("acoustidId")
+                if fp_cached.get("mbRecordingId"):
+                    mb_recording_id = fp_cached["mbRecordingId"]
+                if fp_cached.get("score"):
+                    sc = float(fp_cached["score"])
+                    if sc >= threshold:
+                        confidence = max(confidence, sc)
+                        audio_id_verified = True
+                if isinstance(fp_cached.get("release"), dict):
+                    acoustid_fallback_release = fp_cached["release"]
+                if fp_cached.get("artist") and fp_cached.get("title"):
+                    verified_artist = fp_cached["artist"]
+                    verified_title = fp_cached["title"]
+                    if fp_cached.get("album"):
+                        verified_album = fp_cached["album"]
+                    candidates.append(
+                        {
+                            "provider": "musicbrainz",
+                            "artist": verified_artist,
+                            "albumArtist": (
+                                acoustid_fallback_release["albumArtist"]
+                                if acoustid_fallback_release
+                                else verified_artist
+                            ),
+                            "title": verified_title,
+                            "album": verified_album,
+                            "year": verified_year,
+                            "confidence": round(float(fp_cached.get("score") or 0.0), 2),
+                            "mbRecordingId": mb_recording_id,
+                            "notes": "Chromaprint Audio-Fingerprint via AcoustID (Cache)",
+                        }
+                    )
         elif full_path.exists():
             fp_res = await asyncio.to_thread(_compute_fpcalc, full_path)
             if fp_res:
@@ -1954,6 +2083,7 @@ async def lookup_track_metadata(
                         duration_sec_track or duration_sec,
                         "" if use_audio_id else artist,
                         "" if use_audio_id else title,
+                        orig_variant_blob="" if has_untagged_mystery_audio else orig_variant_blob,
                     )
                     rec_id = rec0.get("id") if rec0 else None
                     if rec_id:
@@ -1965,6 +2095,15 @@ async def lookup_track_metadata(
                         rec_artist = ((rec0.get("artists") or [{}])[0].get("name") or artist).strip()
                         rec_title = (rec0.get("title") or title).strip()
                         rgs = rec0.get("releasegroups") or []
+                        if not has_untagged_mystery_audio:
+                            rgs = [
+                                g
+                                for g in rgs
+                                if not _is_speed_reverb_mismatch(
+                                    orig_variant_blob,
+                                    f"{rec_artist} {rec_title} {g.get('title') or ''}",
+                                )
+                            ]
                         # Studio-Album gegenueber Compilation bevorzugen
                         rgs_sorted = sorted(
                             rgs,
@@ -1987,7 +2126,11 @@ async def lookup_track_metadata(
                                 "format": "Digital Media",
                                 "trackCount": 1,
                                 "isCompilation": rg_is_comp,
-                                "isRemixAlbum": "remix" in rg_sec or "remix" in rg_album.lower(),
+                                "isRemixAlbum": (
+                                    "remix" in rg_sec
+                                    or "remix" in rg_album.lower()
+                                    or bool(_detect_speed_reverb_variants(rg_album))
+                                ),
                                 "matchScore": score,
                                 "tracklist": [
                                     {
@@ -2059,60 +2202,67 @@ async def lookup_track_metadata(
             sh_artist = str(sh_data["artist"]).strip()
             sh_title = str(sh_data["title"]).strip()
             sh_album = str(sh_data.get("album") or "").strip()
-            sh_year = str(sh_data.get("year") or "").strip()
-            sh_genre = str(sh_data.get("genre") or "").strip()
-            sh_isrc = str(sh_data.get("isrc") or "").strip()
-            sh_cov = str(sh_data.get("coverUrl") or "").strip()
-            if sh_cov and not fallback_cover_url:
-                fallback_cover_url = sh_cov
-                fallback_cover_source = "ShazamIO"
-            sh_conf = 0.94
-            audio_id_verified = True
-            confidence = max(confidence, sh_conf)
-            verified_artist = sh_artist
-            verified_title = sh_title
-            if sh_album:
-                verified_album = sh_album
-            if sh_year:
-                verified_year = sh_year
-            if sh_genre:
-                verified_genre = sh_genre
-            if sh_isrc:
-                verified_isrc = sh_isrc
-            sh_rel = {
-                "releaseId": f"shazam-{sh_data.get('shazamKey') or hashlib.sha1(f'{sh_artist}|{sh_album or sh_title}'.encode('utf-8')).hexdigest()[:10]}",
-                "title": sh_album or sh_title,
-                "albumArtist": sh_artist,
-                "year": sh_year or verified_year,
-                "country": "XW",
-                "format": "Digital Media (ShazamIO Audio-ID)",
-                "trackCount": 1,
-                "isCompilation": False,
-                "isRemixAlbum": "remix" in (sh_album or "").lower(),
-                "matchScore": sh_conf,
-                "tracklist": [
-                    {
-                        "position": track_pos,
-                        "title": sh_title,
-                        "durationSec": duration_sec_track,
-                    }
-                ],
-            }
-            available_releases.append(sh_rel)
-            matched_release = sh_rel
-            active_source = "shazamio"
-            candidates.append(
-                {
-                    "provider": "shazamio",
-                    "artist": sh_artist,
-                    "albumArtist": sh_artist,
-                    "title": sh_title,
-                    "album": sh_album or verified_album,
-                    "year": sh_year or verified_year,
-                    "confidence": sh_conf,
-                    "notes": "Echte Audio-Wellenform-Erkennung via ShazamIO (Musik-ID)",
-                }
+            sh_variant_ok = has_untagged_mystery_audio or not _is_speed_reverb_mismatch(
+                orig_variant_blob, f"{sh_artist} {sh_title} {sh_album}"
             )
+            if sh_variant_ok:
+                sh_year = str(sh_data.get("year") or "").strip()
+                sh_genre = str(sh_data.get("genre") or "").strip()
+                sh_isrc = str(sh_data.get("isrc") or "").strip()
+                sh_cov = str(sh_data.get("coverUrl") or "").strip()
+                if sh_cov and not fallback_cover_url:
+                    fallback_cover_url = sh_cov
+                    fallback_cover_source = "ShazamIO"
+                sh_conf = 0.94
+                audio_id_verified = True
+                confidence = max(confidence, sh_conf)
+                verified_artist = sh_artist
+                verified_title = sh_title
+                if sh_album:
+                    verified_album = sh_album
+                if sh_year:
+                    verified_year = sh_year
+                if sh_genre:
+                    verified_genre = sh_genre
+                if sh_isrc:
+                    verified_isrc = sh_isrc
+                sh_rel = {
+                    "releaseId": f"shazam-{sh_data.get('shazamKey') or hashlib.sha1(f'{sh_artist}|{sh_album or sh_title}'.encode('utf-8')).hexdigest()[:10]}",
+                    "title": sh_album or sh_title,
+                    "albumArtist": sh_artist,
+                    "year": sh_year or verified_year,
+                    "country": "XW",
+                    "format": "Digital Media (ShazamIO Audio-ID)",
+                    "trackCount": 1,
+                    "isCompilation": False,
+                    "isRemixAlbum": (
+                        "remix" in (sh_album or "").lower()
+                        or bool(_detect_speed_reverb_variants(sh_album))
+                    ),
+                    "matchScore": sh_conf,
+                    "tracklist": [
+                        {
+                            "position": track_pos,
+                            "title": sh_title,
+                            "durationSec": duration_sec_track,
+                        }
+                    ],
+                }
+                available_releases.append(sh_rel)
+                matched_release = sh_rel
+                active_source = "shazamio"
+                candidates.append(
+                    {
+                        "provider": "shazamio",
+                        "artist": sh_artist,
+                        "albumArtist": sh_artist,
+                        "title": sh_title,
+                        "album": sh_album or verified_album,
+                        "year": sh_year or verified_year,
+                        "confidence": sh_conf,
+                        "notes": "Echte Audio-Wellenform-Erkennung via ShazamIO (Musik-ID)",
+                    }
+                )
 
     # 5b. MusicBrainz Lookup:
     # (1) Direkter MBID-Lookup, wenn AcoustID eine exakte Recording-ID geliefert hat
@@ -2146,8 +2296,13 @@ async def lookup_track_metadata(
             duration_sec_track,
             max(0.92, confidence),
             orig_artist=mb_artist,
+            orig_title=verified_title,
+            orig_context=active_orig_context,
         )
-        if mb_rels:
+        if mb_rels and (
+            has_untagged_mystery_audio
+            or not _is_speed_reverb_mismatch(orig_variant_blob, f"{mb_artist} {mb_title} {mb_rels[0]['title']}")
+        ):
             available_releases = mb_rels + available_releases
             matched_release = mb_rels[0]
             active_source = "musicbrainz"
@@ -2256,6 +2411,7 @@ async def lookup_track_metadata(
                     raw_mb_score,
                     sec_types=sec_union if sec_union and all(s in _AUDIOBOOK_SEC_TYPES for s in sec_union) else [],
                     orig_album=search_album,
+                    orig_context=active_orig_context,
                 )
                 if verified_isrc and raw_mb_score >= 0.90 and verified_score > 0:
                     verified_score = max(verified_score, 0.95)
@@ -2272,9 +2428,11 @@ async def lookup_track_metadata(
                     duration_sec_track or rec_dur,
                     verified_score,
                     orig_artist=search_artist,
+                    orig_title=search_title,
+                    orig_context=active_orig_context,
                 )
                 if not rels and (rec.get("releases") or []):
-                    # Alle Releases dieses Recordings waren Hoerspiele/Audiobooks -> komplett verwerfen!
+                    # Alle Releases dieses Recordings waren Hoerspiele/Audiobooks oder Varianten-Mismatches -> verwerfen!
                     continue
                 if best_mb is None or verified_score > best_mb[0] or (
                     abs(verified_score - best_mb[0]) < 0.02 and len(rels) > len(best_mb[5])
@@ -2371,6 +2529,7 @@ async def lookup_track_metadata(
                     d_artist,
                     d_album,
                     d_tracklist_raw if isinstance(d_tracklist_raw, list) else None,
+                    orig_context=active_orig_context,
                 )
                 if d_score < 0.65:
                     continue
@@ -2398,7 +2557,10 @@ async def lookup_track_metadata(
                     "format": d_fmt_str,
                     "trackCount": d_track_count,
                     "isCompilation": d_is_comp,
-                    "isRemixAlbum": "remix" in d_album.lower(),
+                    "isRemixAlbum": (
+                        "remix" in d_album.lower()
+                        or bool(_detect_speed_reverb_variants(d_album))
+                    ),
                     "matchScore": d_score,
                     "tracklist": [
                         {
@@ -2493,6 +2655,7 @@ async def lookup_track_metadata(
                     0.90,
                     cand_album=dz_album,
                     orig_album=fallback_album,
+                    orig_context=active_orig_context,
                 )
                 if dz_score < 0.70:
                     continue
@@ -2508,7 +2671,10 @@ async def lookup_track_metadata(
                     "format": "Digital Media (Deezer)",
                     "trackCount": 1,
                     "isCompilation": dz_artist.lower() in ("various artists", "various"),
-                    "isRemixAlbum": "remix" in dz_album.lower(),
+                    "isRemixAlbum": (
+                        "remix" in dz_album.lower()
+                        or bool(_detect_speed_reverb_variants(dz_album))
+                    ),
                     "matchScore": dz_score,
                     "tracklist": [
                         {
@@ -2623,7 +2789,12 @@ async def lookup_track_metadata(
     # 5e. LRCLIB Synced/Plain Lyrics Lookup (mit dem verifizierten Kuenstler/Titel + /api/search-Fallback fuer Synced)
     lyrics_patch = dict(track.get("lyrics") or {})
     if cfg.get("fetchLyrics", True) and final_title:
-        lyr_key = hashlib.sha1(f"{final_artist.lower()}|{final_title.lower()}".encode("utf-8")).hexdigest()
+        lyr_orig_blob = f"{final_artist} {final_title} {final_album} {active_orig_context}"
+        lyr_variants = _detect_speed_reverb_variants(lyr_orig_blob)
+        lyr_variant_tag = ",".join(sorted(lyr_variants))
+        lyr_key = hashlib.sha1(
+            f"v2|{final_artist.lower()}|{final_title.lower()}|{lyr_variant_tag}".encode("utf-8")
+        ).hexdigest()
         cached_lyr = None if force_refresh else cache_get("lyrics", lyr_key)
         lyr_data = cached_lyr
         if lyr_data is None:
@@ -2635,6 +2806,16 @@ async def lookup_track_metadata(
             lyr_data, lyr_status = await asyncio.to_thread(
                 _http_get_json_status, lyr_url, {"User-Agent": MB_USER_AGENT}
             )
+            if isinstance(lyr_data, dict):
+                get_blob = f"{lyr_data.get('artistName') or ''} {lyr_data.get('trackName') or ''} {lyr_data.get('albumName') or ''}"
+                if _is_speed_reverb_mismatch(lyr_orig_blob, get_blob):
+                    if not lyr_variants:
+                        # Normaler Song darf niemals Slowed/Sped-Up-Lyrics uebernehmen
+                        lyr_data = None
+                        lyr_status = 404
+                    else:
+                        # Studio-Tempo-Timestamps laufen bei Slowed/Sped-Up sofort asynchron -> synced entfernen
+                        lyr_data = {**lyr_data, "syncedLyrics": ""}
             # Wenn /api/get wegen abweichendem Album-Namen/Edition keinen synced Treffer liefert -> /api/search nutzen
             needs_search_fallback = (
                 (lyr_data is None and lyr_status == 404)
@@ -2662,6 +2843,9 @@ async def lookup_track_metadata(
                             continue
                         s_art = str(item.get("artistName") or "")
                         s_tit = str(item.get("trackName") or "")
+                        s_alb = str(item.get("albumName") or "")
+                        if _is_speed_reverb_mismatch(lyr_orig_blob, f"{s_art} {s_tit} {s_alb}"):
+                            continue
                         art_sim = max(
                             _token_similarity(final_artist, s_art),
                             _token_similarity(clean_art_q, _clean_query_artist(s_art)),

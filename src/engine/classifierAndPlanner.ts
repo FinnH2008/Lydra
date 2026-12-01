@@ -31,9 +31,74 @@ import {
   sanitizeRelativePath,
 } from './codecAndSanitizer';
 
-const REMIX_TITLE_KEYWORD_REGEX = /\b(remix|edit|bootleg|mashup)\b/i;
+const REMIX_TITLE_KEYWORD_REGEX = /\b(remix|edit|bootleg|mashup|rework|flip|vip\s+mix)\b/i;
 const REMIX_ALBUM_KEYWORD_REGEX = /\b(remix|remixed|remixes|club edition|club mixes)\b/i;
 const COMPILATION_ALBUM_KEYWORD_REGEX = /\b(hits|sampler|various|best of|compilation|charts)\b/i;
+
+export type SpeedReverbVariant = 'slowed' | 'sped_up' | 'fx_edit';
+
+const SLOWED_VARIANT_REGEX =
+  /(?:\b(?:(?:super|ultra|mega|extra|hyper|extreme)\s+)?slowed\b|\bs\s+l\s+o\s+w\s+e\s+d\b|\breverbed\b|[([\-+&/]\s*(?:(?:with|w\/|plus)\s+)?(?:(?:heavy|deep|hall|ethereal|extra|super|ultra)\s+)?reverb\b|\b(?:with|w\/|plus)\s+(?:(?:heavy|deep|hall|ethereal|extra)\s+)?reverb\b|\breverb\s+(?:version|edit|mix|remix|edition|audio|only|boost(?:ed)?|cut|lab|vibes|tunes)\b|\bdaycore\b|\banti[\s-]?nightcore\b|\bchopped\s*(?:and|&|\+|n|'n')\s*screwed\b|\bscrewed\s*(?:and|&|\+|n|'n')\s*chopped\b|\bchopped\s+not\s+slopped\b|\b(?:pitched|pitch)\s+down\b|\b(?:down[\s-]?pitched|low[\s-]?pitched)\b|[([\-]\s*muffled\b)/i;
+
+const SPED_UP_VARIANT_REGEX =
+  /(?:\bsped[\s-]*up\b|\bspeed[\s-]*up\b|\bnightcore\b|\b(?:pitched|pitch)\s+up\b|\b(?:up[\s-]?pitched|high[\s-]?pitched)\b|\bfast(?:er)?\s+(?:version|edit|mix|remix)\b)/i;
+
+const FX_EDIT_VARIANT_REGEX =
+  /(?:\b(?:8d|16d|32d)\s*(?:audio|music|sound|version|edit|mix|remix|surround|tunes|vibes|beats|nation)\b|[([\-]\s*(?:8d|16d|32d)\s*[)\]]|\bbass[\s-]*boost(?:ed)?\b|\bdoomer\s+(?:version|edit|mix|wave)\b|\b(?:tiktok|tik\s*tok)\s+(?:version|edit|remix|speed|slowed)\b)/i;
+
+function normalizeVariantText(text: string | null | undefined): string {
+  return String(text ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[_.\u2013\u2014]+/g, ' ');
+}
+
+export function detectSpeedReverbVariants(text: string | null | undefined): SpeedReverbVariant[] {
+  const norm = normalizeVariantText(text);
+  if (!norm.trim()) return [];
+  const found: SpeedReverbVariant[] = [];
+  if (SLOWED_VARIANT_REGEX.test(norm)) found.push('slowed');
+  if (SPED_UP_VARIANT_REGEX.test(norm)) found.push('sped_up');
+  if (FX_EDIT_VARIANT_REGEX.test(norm)) found.push('fx_edit');
+  return found;
+}
+
+export function hasSlowedReverbKeyword(text: string | null | undefined): boolean {
+  return detectSpeedReverbVariants(text).length > 0;
+}
+
+export function getTrackSpeedReverbVariants(track: AudioTrack): SpeedReverbVariant[] {
+  const blob = [
+    track.title,
+    track.originalTags?.title,
+    track.artist,
+    track.originalTags?.artist,
+    track.album,
+    track.originalTags?.album,
+    track.fileName,
+    track.sourceDir,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return detectSpeedReverbVariants(blob);
+}
+
+export function isSlowedOrReverbTrack(track: AudioTrack): boolean {
+  return getTrackSpeedReverbVariants(track).length > 0;
+}
+
+export function formatSpeedReverbLabel(track: AudioTrack): string | null {
+  const variants = getTrackSpeedReverbVariants(track);
+  if (variants.length === 0) return null;
+  if (variants.includes('slowed')) return 'Slowed / Reverb';
+  if (variants.includes('sped_up')) return 'Sped Up / Nightcore';
+  return '8D / FX-Edit';
+}
+
+function areVariantListsEqual(a: SpeedReverbVariant[], b: SpeedReverbVariant[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
 
 export function hasRemixKeyword(text: string | null | undefined): boolean {
   return REMIX_TITLE_KEYWORD_REGEX.test(String(text ?? ''));
@@ -108,7 +173,7 @@ export function selectBestAlbumRelease(
 
 /**
  * Checks whether a track exists in the matched release's tracklist
- * (normalized title + optional position + duration ±3 s).
+ * (normalized title + optional position + duration ±3 s + Slowed/Reverb/Sped-Up variant match).
  * Tolerates both structured tracklist objects and legacy plain-string entries from older state.json files.
  */
 export function isTrackInReleaseTracklist(
@@ -118,6 +183,7 @@ export function isTrackInReleaseTracklist(
   if (!release || !Array.isArray(release.tracklist)) return { matched: false, position: null };
   const normTrackTitle = normalizeTitleForMatch(track.title || track.originalTags?.title || '');
   const trackPos = Number.parseInt(String(track.trackNumber ?? ''), 10);
+  const trackVariants = getTrackSpeedReverbVariants(track);
 
   for (let idx = 0; idx < release.tracklist.length; idx++) {
     const rawItem = release.tracklist[idx] as
@@ -141,6 +207,11 @@ export function isTrackInReleaseTracklist(
 
     const normItemTitle = normalizeTitleForMatch(itemTitle);
     if (!normItemTitle || !normTrackTitle) continue;
+
+    const itemVariants = detectSpeedReverbVariants(
+      `${itemTitle} ${release.title ?? ''} ${release.albumArtist ?? ''}`
+    );
+    if (!areVariantListsEqual(trackVariants, itemVariants)) continue;
 
     const durationOk =
       itemDuration === null || itemDuration <= 0 || Math.abs(itemDuration - (track.durationSec || 0)) <= 3;
@@ -316,12 +387,25 @@ export function classifyAllTracks(
       }
 
       const keywordInTitle = hasRemixKeyword(track.title || track.originalTags?.title);
+      const trackVariants = getTrackSpeedReverbVariants(track);
+      const isSlowedReverb = trackVariants.length > 0;
       const lowConfidence = (track.acoustidConfidence ?? 0) < config.confidenceThreshold;
       const missingMb = !track.mbRecordingId;
       const effectiveRelease = track.matchedRelease ?? dominantRelease;
 
-      // Without any confident release match, never auto-sort the album: all tracks get review
+      // Without any confident release match: Slowed/Reverb/Sped-Up edits go safely to dj_remix
+      // (protecting original title & keeping studio albums clean), normal albums go to review.
       if (!effectiveRelease) {
+        if (isSlowedReverb) {
+          result.set(track.id, {
+            classification: 'dj_remix',
+            inTracklist: false,
+            detachReason:
+              'Slowed-/Reverb-/Sped-Up-Edit erkannt — Originaltitel geschützt & getrennt sortiert.',
+            isRemixAlbumTrack: false,
+          });
+          continue;
+        }
         result.set(track.id, {
           classification: 'review_no_release_match',
           inTracklist: false,
@@ -337,13 +421,38 @@ export function classifyAllTracks(
       const ownReleaseCheck = track.matchedRelease
         ? isTrackInReleaseTracklist(track, track.matchedRelease)
         : { matched: false, position: null };
+      const ownReleaseVariantCompatible = Boolean(track.matchedRelease) && (
+        ownReleaseCheck.matched ||
+        areVariantListsEqual(
+          trackVariants,
+          detectSpeedReverbVariants(
+            `${track.matchedRelease?.title ?? ''} ${track.matchedRelease?.albumArtist ?? ''}`
+          )
+        )
+      );
       const tracklistMatched =
         dominantCheck.matched ||
         (ownReleaseCheck.matched && !lowConfidence) ||
-        (Boolean(track.matchedRelease) && Boolean(track.inMatchedReleaseTracklist) && !lowConfidence);
+        (Boolean(track.matchedRelease) &&
+          Boolean(track.inMatchedReleaseTracklist) &&
+          !lowConfidence &&
+          ownReleaseVariantCompatible);
+
+      // Slowed / Reverb / Sped-Up / Nightcore / 8D edits that are NOT explicitly part of a
+      // matching variant release must always be protected as dj_remix (even on high-confidence
+      // studio fingerprint matches).
+      if (isSlowedReverb && !tracklistMatched) {
+        result.set(track.id, {
+          classification: 'dj_remix',
+          inTracklist: false,
+          detachReason: `Slowed-/Reverb-/Sped-Up-Edit erkannt — Originaltitel geschützt & getrennt von "${effectiveRelease.title}".`,
+          isRemixAlbumTrack: false,
+        });
+        continue;
+      }
 
       // Official track on matched release (including official remixes & whole remix albums)
-      if (tracklistMatched || (wholeRemixAlbum && !lowConfidence && !missingMb)) {
+      if (tracklistMatched || (wholeRemixAlbum && !lowConfidence && !missingMb && !isSlowedReverb)) {
         result.set(track.id, {
           classification: 'album_track',
           inTracklist: true,
@@ -407,8 +516,37 @@ export function classifyAllTracks(
     }
 
     const keywordInTitle = hasRemixKeyword(track.title || track.originalTags?.title);
+    const trackVariants = getTrackSpeedReverbVariants(track);
+    const isSlowedReverb = trackVariants.length > 0;
     const lowConfidence = (track.acoustidConfidence ?? 0) < config.confidenceThreshold;
     const missingMb = !track.mbRecordingId;
+
+    // Slowed / Reverb / Sped-Up / Nightcore / 8D loose tracks: detach & protect unless matched
+    // to an official release that explicitly carries the same variant.
+    if (isSlowedReverb) {
+      const releaseMatchesVariant =
+        Boolean(track.matchedRelease) &&
+        !lowConfidence &&
+        (isTrackInReleaseTracklist(track, track.matchedRelease).matched ||
+          (Boolean(track.inMatchedReleaseTracklist) &&
+            areVariantListsEqual(
+              trackVariants,
+              detectSpeedReverbVariants(
+                `${track.matchedRelease?.title ?? ''} ${track.matchedRelease?.albumArtist ?? ''}`
+              )
+            )));
+      if (!releaseMatchesVariant) {
+        result.set(track.id, {
+          classification: 'dj_remix',
+          inTracklist: false,
+          detachReason:
+            track.detachReason ??
+            'Slowed-/Reverb-/Sped-Up-Edit erkannt — Originaltitel geschützt & getrennt sortiert.',
+          isRemixAlbumTrack: false,
+        });
+        continue;
+      }
+    }
 
     // Rule 1: DJ-Remix ONLY when keyword AND (low confidence OR no MB match)
     if (keywordInTitle && (lowConfidence || missingMb)) {
@@ -447,6 +585,7 @@ export function classifyAllTracks(
  * Album-aware Track Duplicate Detector (Points 4, 6, 8 & Refinement A):
  * - Matches via (a) MB Recording ID or AcoustID, (b) fallback normalized title + artist + duration ±2 s.
  * - DJ-Remixes exempt unless identical title including remix suffix AND duration ±2 s.
+ * - Speed/Reverb variants (Normal vs Slowed/Reverb vs Sped-Up/Nightcore vs 8D) are strictly isolated.
  * - Only duplicate for _Duplikate/ if:
  *   (a) same matched release, OR
  *   (b) both unmatched loose files, OR
@@ -524,11 +663,12 @@ export function buildDuplicateGroups(
     const isDj = cls === 'dj_remix';
     const normTitle = normalizeTitleForMatch(track.title || track.originalTags?.title);
     const normArtist = normalizeArtistExact(track.artist || track.originalTags?.artist);
+    const variantSig = getTrackSpeedReverbVariants(track).join(',');
 
     if (isDj) {
       // DJ-Remixes ONLY match another DJ-Remix with identical full title (incl. remix suffix) + duration ±2s
       if (normArtist && normTitle) {
-        const key = `${normArtist}::${normTitle}`;
+        const key = `${variantSig}::${normArtist}::${normTitle}`;
         const list = byNormDj.get(key) ?? [];
         list.push(i);
         byNormDj.set(key, list);
@@ -537,17 +677,19 @@ export function buildDuplicateGroups(
     }
 
     if (track.mbRecordingId) {
-      const list = byMbRecording.get(track.mbRecordingId) ?? [];
+      const key = `${variantSig}::${track.mbRecordingId}`;
+      const list = byMbRecording.get(key) ?? [];
       list.push(i);
-      byMbRecording.set(track.mbRecordingId, list);
+      byMbRecording.set(key, list);
     }
     if (track.acoustidId) {
-      const list = byAcoustId.get(track.acoustidId) ?? [];
+      const key = `${variantSig}::${track.acoustidId}`;
+      const list = byAcoustId.get(key) ?? [];
       list.push(i);
-      byAcoustId.set(track.acoustidId, list);
+      byAcoustId.set(key, list);
     }
     if (normArtist && normTitle) {
-      const key = `${normArtist}::${normTitle}`;
+      const key = `${variantSig}::${normArtist}::${normTitle}`;
       const list = byNormNonDj.get(key) ?? [];
       list.push(i);
       byNormNonDj.set(key, list);

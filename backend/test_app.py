@@ -560,6 +560,217 @@ class LydraBackendTestCase(unittest.TestCase):
         self.assertEqual(fl["UNSYNCEDLYRICS"][0], "First line\nSecond line")
         self.assertTrue(flac_path.with_suffix(".lrc").exists())
 
+    # 11. Bidirectional Slowed / Reverb / Sped-Up / Nightcore / 8D Filter
+    def test_slowed_reverb_variant_detection_and_scoring_filter(self) -> None:
+        # Positive detections across punctuation, underscores, folders & subtypes
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Blinding Lights (Slowed + Reverb)"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("song_super_slowed_reverb.mp3"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track - Reverb"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track [Reverbed]"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track (s l o w e d)"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track (Chopped & Screwed)"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track (Daycore)"), frozenset({"slowed"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track (Sped Up)"), frozenset({"sped_up"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track_Nightcore_Edit.mp3"), frozenset({"sped_up"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track (8D Audio)"), frozenset({"fx_edit"}))
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Track (Bass Boosted)"), frozenset({"fx_edit"}))
+
+        # No false positives on regular titles
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Reverb Nation"), frozenset())
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Spring Reverb"), frozenset())
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Slow Down"), frozenset())
+        self.assertEqual(lydra_app._detect_speed_reverb_variants("Aerodynamic (Daft Punk Remix)"), frozenset())
+
+        # Direction A: normal track MUST reject Slowed / Sped Up / Nightcore / 8D / fake uploader
+        self.assertEqual(
+            lydra_app._score_text_candidate(
+                "The Weeknd", "Blinding Lights", 200,
+                "The Weeknd", "Blinding Lights (Slowed + Reverb)", 200, 0.95,
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            lydra_app._score_text_candidate(
+                "The Weeknd", "Blinding Lights", 200,
+                "The Weeknd", "Blinding Lights (Sped Up)", 200, 0.95,
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            lydra_app._score_text_candidate(
+                "The Weeknd", "Blinding Lights", 200,
+                "Slowed + Reverb", "Blinding Lights", 200, 0.95,
+            ),
+            0.0,
+        )
+
+        # Direction B: slowed track (even via folder/filename context) MUST reject normal studio track
+        self.assertEqual(
+            lydra_app._score_text_candidate(
+                "The Weeknd", "Blinding Lights (Slowed + Reverb)", 240,
+                "The Weeknd", "Blinding Lights", 200, 0.95,
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            lydra_app._score_text_candidate(
+                "The Weeknd", "Blinding Lights", 240,
+                "The Weeknd", "Blinding Lights", 240, 0.95,
+                orig_context="Slowed & Reverb/blinding_slowed_reverb.mp3",
+            ),
+            0.0,
+        )
+        # Same-variant Slowed + Reverb match is allowed
+        self.assertGreaterEqual(
+            lydra_app._score_text_candidate(
+                "The Weeknd", "Blinding Lights (Slowed + Reverb)", 240,
+                "The Weeknd", "Blinding Lights (Slowed & Reverb)", 240, 0.95,
+            ),
+            0.85,
+        )
+        # Non-edit song containing word 'Reverb' still matches cleanly
+        self.assertGreaterEqual(
+            lydra_app._score_text_candidate(
+                "Indie Band", "Reverb Nation", 210,
+                "Indie Band", "Reverb Nation", 210, 0.95,
+            ),
+            0.90,
+        )
+
+        # Discogs: normal rejects slowed album; slowed skips track 1 and picks track 2 (Slowed + Reverb)
+        sc_norm_vs_slowed, _ = lydra_app._score_discogs_candidate(
+            "The Weeknd", "Blinding Lights", "After Hours", 200,
+            "The Weeknd", "After Hours (Slowed + Reverb)",
+            [{"position": "1", "title": "Blinding Lights", "duration": "3:20"}],
+        )
+        self.assertEqual(sc_norm_vs_slowed, 0.0)
+
+        sc_slowed_single, trk_slowed = lydra_app._score_discogs_candidate(
+            "The Weeknd", "Blinding Lights (Slowed + Reverb)", "Blinding Lights", 240,
+            "The Weeknd", "Blinding Lights",
+            [
+                {"position": "1", "title": "Blinding Lights", "duration": "3:20"},
+                {"position": "2", "title": "Blinding Lights (Slowed + Reverb)", "duration": "4:00"},
+            ],
+        )
+        self.assertGreaterEqual(sc_slowed_single, 0.85)
+        self.assertIsNotNone(trk_slowed)
+        assert trk_slowed is not None
+        self.assertEqual(trk_slowed["position"], 2)
+
+        # MusicBrainz release picker skips mismatched Slowed+Reverb release for normal track
+        mb_rels = lydra_app._pick_best_mb_releases(
+            [
+                {"id": "rel-slowed", "title": "After Hours (Slowed + Reverb)", "status": "Official", "release-group": {"primary-type": "Album"}},
+                {"id": "rel-studio", "title": "After Hours", "status": "Official", "release-group": {"primary-type": "Album"}},
+            ],
+            "After Hours",
+            "The Weeknd",
+            "2020",
+            1,
+            "Blinding Lights",
+            200,
+            0.92,
+            orig_artist="The Weeknd",
+            orig_title="Blinding Lights",
+        )
+        self.assertEqual([r["releaseId"] for r in mb_rels], ["rel-studio"])
+
+        # AcoustID picker skips slowed recording for normal track and studio recording for slowed track
+        ac_recs = [
+            {"id": "rec-slowed", "title": "Blinding Lights (Slowed + Reverb)", "duration": 200, "artists": [{"name": "The Weeknd"}], "releasegroups": []},
+            {"id": "rec-studio", "title": "Blinding Lights", "duration": 200, "artists": [{"name": "The Weeknd"}], "releasegroups": []},
+        ]
+        picked_norm = lydra_app._pick_best_acoustid_recording(ac_recs, 200, "The Weeknd", "Blinding Lights")
+        self.assertIsNotNone(picked_norm)
+        assert picked_norm is not None
+        self.assertEqual(picked_norm["id"], "rec-studio")
+
+        picked_slowed = lydra_app._pick_best_acoustid_recording(
+            [ac_recs[1]],
+            240,
+            "The Weeknd",
+            "Blinding Lights",
+            orig_variant_blob="The Weeknd Blinding Lights Slowed & Reverb/blinding_slowed.mp3",
+        )
+        self.assertIsNone(picked_slowed)
+
+    def test_lookup_protects_slowed_reverb_from_shazam_and_studio_lrc(self) -> None:
+        audio = self.music_dir / "Slowed & Reverb" / "blinding_slowed_reverb.mp3"
+        _make_minimal_mp3(audio, title="Blinding Lights (Slowed + Reverb)", artist="The Weeknd")
+        track = {
+            "id": "trk-sr",
+            "sourceRelativePath": "Slowed & Reverb/blinding_slowed_reverb.mp3",
+            "sourceDir": "Slowed & Reverb",
+            "fileName": "blinding_slowed_reverb.mp3",
+            "sizeBytes": audio.stat().st_size,
+            "artist": "The Weeknd",
+            "title": "Blinding Lights (Slowed + Reverb)",
+            "album": "",
+            "durationSec": 240,
+            "originalTags": {
+                "artist": "The Weeknd",
+                "title": "Blinding Lights (Slowed + Reverb)",
+                "album": "",
+            },
+            "cover": {},
+            "lyrics": {},
+        }
+        cfg = lydra_app.build_server_config()
+        cfg["embedCover"] = False
+        cfg["fetchLyrics"] = True
+        cfg["enableShazamFallback"] = True
+        cfg["enableEssentia"] = False
+
+        studio_shazam = {
+            "artist": "The Weeknd",
+            "title": "Blinding Lights",
+            "album": "After Hours",
+            "year": "2020",
+        }
+        studio_lrc_get = {
+            "artistName": "The Weeknd",
+            "trackName": "Blinding Lights",
+            "albumName": "After Hours",
+            "duration": 200,
+            "syncedLyrics": "[00:10.00] I been tryna call",
+            "plainLyrics": "I been tryna call",
+        }
+
+        def fake_get_json(url: str, headers: dict, timeout: int = 12):
+            if "musicbrainz.org" in url:
+                return {"recordings": []}
+            if "api.deezer.com" in url:
+                return {"data": []}
+            return None
+
+        def fake_get_json_status(url: str, headers: dict, timeout: int = 12):
+            if "lrclib.net/api/get" in url:
+                return studio_lrc_get, 200
+            if "lrclib.net/api/search" in url:
+                return [studio_lrc_get], 200
+            return None, 404
+
+        with mock.patch.object(lydra_app, "ACOUSTID_API_KEY", ""), mock.patch.object(
+            lydra_app, "DISCOGS_TOKEN", ""
+        ), mock.patch.object(lydra_app, "SHAZAMIO_AVAILABLE", True), mock.patch.object(
+            lydra_app, "_recognize_with_shazam", mock.AsyncMock(return_value=("match", studio_shazam))
+        ), mock.patch.object(
+            lydra_app, "_http_get_json", side_effect=fake_get_json
+        ), mock.patch.object(
+            lydra_app, "_http_get_json_status", side_effect=fake_get_json_status
+        ):
+            updated, _cache_hit, _err = asyncio.run(
+                lydra_app.lookup_track_metadata(track, cfg, force_refresh=True, use_audio_id=True)
+            )
+
+        # Studio Shazam match MUST NOT overwrite or match the Slowed + Reverb track
+        self.assertIsNone(updated["matchedRelease"])
+        self.assertEqual(updated["sourceCandidates"], [])
+        # Studio-tempo synced LRC MUST NOT be applied as synced onto slowed audio (plain only)
+        self.assertEqual(updated["lyrics"].get("status"), "plain")
+        self.assertEqual(updated["lyrics"].get("syncedLrc"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

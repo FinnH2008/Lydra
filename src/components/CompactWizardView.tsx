@@ -27,7 +27,11 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChangeEvent, DragEvent, useMemo, useRef, useState } from 'react';
-import { NextModeAction } from '../engine/classifierAndPlanner';
+import {
+  formatSpeedReverbLabel,
+  isSlowedOrReverbTrack,
+  NextModeAction,
+} from '../engine/classifierAndPlanner';
 import { formatCodecLabel } from '../engine/codecAndSanitizer';
 import {
   computeWizardProgress,
@@ -199,7 +203,7 @@ function formatAudioSpecs(track: AudioTrack): string {
   return parts.join(' · ') || formatCodecLabel(track.codec, track.extension);
 }
 
-type AnalysisResultFilter = 'all' | 'lossless' | 'lossy' | 'dj_remix' | 'review';
+type AnalysisResultFilter = 'all' | 'lossless' | 'lossy' | 'dj_remix' | 'slowed_reverb' | 'review';
 
 function getReviewTabDefault(
   openConflicts: number,
@@ -386,6 +390,11 @@ export function CompactWizardView({
     [tracks]
   );
 
+  const slowedReverbCount = useMemo(
+    () => tracks.filter((t) => isSlowedOrReverbTrack(t)).length,
+    [tracks]
+  );
+
   const filteredAnalysisTracks = useMemo(() => {
     const q = analysisSearch.trim().toLowerCase();
     return tracks.filter((track) => {
@@ -399,6 +408,7 @@ export function CompactWizardView({
         return false;
       }
       if (analysisFilter === 'dj_remix' && plan?.classification !== 'dj_remix') return false;
+      if (analysisFilter === 'slowed_reverb' && !isSlowedOrReverbTrack(track)) return false;
       if (
         analysisFilter === 'review' &&
         plan?.classification !== 'review_low_confidence' &&
@@ -407,7 +417,7 @@ export function CompactWizardView({
         return false;
       }
       if (!q) return true;
-      const haystack = `${track.artist} ${track.title} ${track.album} ${track.fileName} ${plan?.targetRelativePath ?? ''}`.toLowerCase();
+      const haystack = `${track.artist} ${track.title} ${track.album} ${track.fileName} ${track.sourceDir} ${formatSpeedReverbLabel(track) ?? ''} ${plan?.targetRelativePath ?? ''}`.toLowerCase();
       return haystack.includes(q);
     });
   }, [tracks, trackPlans, analysisFilter, analysisSearch]);
@@ -1250,16 +1260,25 @@ export function CompactWizardView({
                         <div className="flex items-center gap-1 p-1 rounded-xl bg-studio-bg border border-studio-border overflow-x-auto no-scrollbar">
                           {(
                             [
-                              { id: 'all', label: 'Alle', count: tracks.length },
-                              { id: 'lossless', label: 'Lossless', count: report.losslessCount },
+                              { id: 'all' as AnalysisResultFilter, label: 'Alle', count: tracks.length },
+                              { id: 'lossless' as AnalysisResultFilter, label: 'Lossless', count: report.losslessCount },
                               {
-                                id: 'lossy',
+                                id: 'lossy' as AnalysisResultFilter,
                                 label: 'Lossy',
                                 count: report.lossyHighCount + report.lossyLowCount,
                               },
-                              { id: 'dj_remix', label: 'DJ-Remixe', count: report.djRemixCount },
-                              { id: 'review', label: 'Review', count: totalReviewCount },
-                            ] as const
+                              { id: 'dj_remix' as AnalysisResultFilter, label: 'DJ-Remixe', count: report.djRemixCount },
+                              ...(slowedReverbCount > 0
+                                ? [
+                                    {
+                                      id: 'slowed_reverb' as AnalysisResultFilter,
+                                      label: 'Slowed / Reverb',
+                                      count: slowedReverbCount,
+                                    },
+                                  ]
+                                : []),
+                              { id: 'review' as AnalysisResultFilter, label: 'Review', count: totalReviewCount },
+                            ]
                           ).map((tab) => (
                             <button
                               key={tab.id}
@@ -1307,7 +1326,7 @@ export function CompactWizardView({
                             const statusLabel = plan?.isDuplicateToMove
                               ? 'Duplikat → _Duplikate/'
                               : plan?.classification === 'dj_remix'
-                                ? 'DJ-Remix'
+                                ? (formatSpeedReverbLabel(track) ?? 'DJ-Remix')
                                 : plan?.classification === 'review_low_confidence' ||
                                     plan?.classification === 'review_no_release_match'
                                   ? 'In Review'
