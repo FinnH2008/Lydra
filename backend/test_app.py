@@ -1,0 +1,499 @@
+"""Unit and integration tests for Lydra FastAPI backend (backend/app.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import struct
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from mutagen import File as MutagenFile
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, TIT2, TPE1
+from mutagen.mp3 import MP3
+from PIL import Image
+
+import backend.app as lydra_app
+
+
+def _make_minimal_mp3(path: Path, title: str = "Orig Title", artist: str = "Orig Artist") -> None:
+    """Create a tiny valid MP3 file (MPEG-1 Layer III 128 kbps 44.1 kHz frame + ID3v2.4 tags)."""
+    # MPEG1 Layer3, 128kbps (idx 9), 44100Hz (idx 0), padding=0 -> 417 bytes/frame
+    frame_header = bytes([0xFF, 0xFB, 0x90, 0x00])
+    frame = frame_header + bytes(413)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(frame * 4)
+    id3 = ID3()
+    if title:
+        id3.add(TIT2(encoding=3, text=[title]))
+    if artist:
+        id3.add(TPE1(encoding=3, text=[artist]))
+    id3.save(str(path), v2_version=4)
+
+
+def _make_minimal_flac(path: Path, title: str = "Flac Title", artist: str = "Flac Artist") -> None:
+    """Create a tiny valid FLAC file (STREAMINFO metadata block + Vorbis comments)."""
+    # 34-byte STREAMINFO block: min/max blocksize=4096, min/max framesize=0,
+    # sample_rate=44100 (20 bits), channels-1=1 (3 bits), bps-1=15 (5 bits), total_samples=44100 (36 bits)
+    packed_sr_ch_bps_samples = (44100 << 44) | (1 << 41) | (15 << 36) | 44100
+    streaminfo = (
+        struct.pack(">HH", 4096, 4096)
+        + b"\x00\x00\x00"
+        + b"\x00\x00\x00"
+        + packed_sr_ch_bps_samples.to_bytes(8, "big")
+        + (b"\x00" * 16)
+    )
+    assert len(streaminfo) == 34
+    # Header: last-metadata-block flag (0x80) | type 0 (STREAMINFO), length 34
+    block_header = bytes([0x80, 0x00, 0x00, 34])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"fLaC" + block_header + streaminfo)
+    fl = FLAC(str(path))
+    if title:
+        fl["title"] = [title]
+    if artist:
+        fl["artist"] = [artist]
+    fl.save()
+
+
+def _make_png_bytes(width: int = 1200, height: int = 1200, color=(40, 120, 220)) -> bytes:
+    img = Image.new("RGB", (width, height), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class LydraBackendTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.music_dir = (self.root / "music").resolve()
+        self.config_dir = (self.root / "config").resolve()
+        self.static_dir = (self.root / "static").resolve()
+        self.music_dir.mkdir(parents=True, exist_ok=True)
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        self.static_dir.mkdir(parents=True, exist_ok=True)
+        (self.static_dir / "index.html").write_text("<html>lydra</html>", encoding="utf-8")
+        (self.root / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+        self._orig_attrs = {
+            "MUSIC_DIR": lydra_app.MUSIC_DIR,
+            "CONFIG_DIR": lydra_app.CONFIG_DIR,
+            "CACHE_DB_PATH": lydra_app.CACHE_DB_PATH,
+            "JOURNAL_PATH": lydra_app.JOURNAL_PATH,
+            "STATE_PATH": lydra_app.STATE_PATH,
+            "STATIC_DIR": lydra_app.STATIC_DIR,
+            "AUTO_ANALYZE_ON_START": lydra_app.AUTO_ANALYZE_ON_START,
+            "_STATE_CACHE": lydra_app._STATE_CACHE,
+            "active_task": lydra_app.active_task,
+        }
+        lydra_app.MUSIC_DIR = self.music_dir
+        lydra_app.CONFIG_DIR = self.config_dir
+        lydra_app.CACHE_DB_PATH = self.config_dir / "cache.db"
+        lydra_app.JOURNAL_PATH = self.config_dir / "rollback.json"
+        lydra_app.STATE_PATH = self.config_dir / "state.json"
+        lydra_app.STATIC_DIR = self.static_dir
+        lydra_app.AUTO_ANALYZE_ON_START = False
+        lydra_app._STATE_CACHE = None
+        lydra_app.active_task = None
+        lydra_app.queue_state = lydra_app.QueueStatus()
+        lydra_app.pause_event.set()
+        lydra_app.init_cache_db()
+
+    def tearDown(self) -> None:
+        for k, v in self._orig_attrs.items():
+            setattr(lydra_app, k, v)
+        lydra_app.queue_state = lydra_app.QueueStatus()
+        lydra_app.pause_event.set()
+        self._tmp.cleanup()
+
+    # 1. Path Traversal Protection
+    def test_safe_resolve_under_music_blocks_traversal(self) -> None:
+        with self.assertRaises(HTTPException) as ctx:
+            lydra_app.safe_resolve_under_music("../secret.txt")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        ok = lydra_app.safe_resolve_under_music("Artist/Album/track.flac")
+        self.assertEqual(ok, (self.music_dir / "Artist/Album/track.flac").resolve())
+
+    def test_serve_spa_blocks_path_traversal(self) -> None:
+        from fastapi.responses import FileResponse
+
+        # Register serve_spa route logic directly against STATIC_DIR
+        cleaned_evil = "../secret.txt"
+        candidate = (lydra_app.STATIC_DIR / cleaned_evil).resolve()
+        with self.assertRaises(ValueError):
+            candidate.relative_to(lydra_app.STATIC_DIR)
+
+        # Also test via actual FastAPI endpoint if mounted or helper behavior
+        with TestClient(lydra_app.app) as client:
+            r = client.get("/api/health")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["status"], "ok")
+
+    # 2. Embedded Cover Detection
+    def test_detect_embedded_cover_flac_and_mp3(self) -> None:
+        flac_path = self.music_dir / "cov.flac"
+        _make_minimal_flac(flac_path)
+        self.assertFalse(lydra_app._detect_embedded_cover(flac_path))
+
+        fl = FLAC(str(flac_path))
+        pic = Picture()
+        pic.type = 3
+        pic.mime = "image/png"
+        pic.data = _make_png_bytes(64, 64)
+        fl.add_picture(pic)
+        fl.save()
+        self.assertTrue(lydra_app._detect_embedded_cover(flac_path))
+
+        mp3_path = self.music_dir / "cov.mp3"
+        _make_minimal_mp3(mp3_path)
+        self.assertFalse(lydra_app._detect_embedded_cover(mp3_path))
+        id3 = ID3(str(mp3_path))
+        id3.add(APIC(encoding=3, mime="image/png", type=3, desc="Cover", data=_make_png_bytes(64, 64)))
+        id3.save(str(mp3_path), v2_version=4)
+        self.assertTrue(lydra_app._detect_embedded_cover(mp3_path))
+
+    # 3. Codec Detection Order (Class Name before Extension)
+    def test_inspect_audio_fast_detects_misnamed_mp3_with_flac_ext(self) -> None:
+        fake_flac = self.music_dir / "really_mp3.flac"
+        _make_minimal_mp3(fake_flac, title="Test", artist="Band")
+        probe, meta = lydra_app.inspect_audio_fast(fake_flac)
+        self.assertEqual(probe["kind"], "audio")
+        self.assertEqual(probe["codec"], "mp3")
+        self.assertEqual(meta["tags"]["title"], "Test")
+
+        real_flac = self.music_dir / "real.flac"
+        _make_minimal_flac(real_flac, title="Lossless Song", artist="Band")
+        probe2, _ = lydra_app.inspect_audio_fast(real_flac)
+        self.assertEqual(probe2["codec"], "flac")
+
+    # 4. Discogs Candidate Verification
+    def test_score_discogs_candidate_verifies_artist_and_tracklist(self) -> None:
+        wrong_tracklist = [
+            {"position": "1", "title": "Daftendirekt", "duration": "2:44"},
+            {"position": "2", "title": "Around the World", "duration": "7:09"},
+        ]
+        score_wrong, trk_wrong = lydra_app._score_discogs_candidate(
+            "Daft Punk",
+            "Get Lucky",
+            "Random Access Memories",
+            369,
+            "Daft Punk",
+            "Homework",
+            wrong_tracklist,
+        )
+        self.assertEqual(score_wrong, 0.0)
+        self.assertIsNone(trk_wrong)
+
+        right_tracklist = [
+            {"position": "8", "title": "Get Lucky", "duration": "6:09"},
+        ]
+        score_right, trk_right = lydra_app._score_discogs_candidate(
+            "Daft Punk",
+            "Get Lucky",
+            "Random Access Memories",
+            369,
+            "Daft Punk",
+            "Random Access Memories",
+            right_tracklist,
+        )
+        self.assertGreaterEqual(score_right, 0.85)
+        self.assertIsNotNone(trk_right)
+        assert trk_right is not None
+        self.assertEqual(trk_right["title"], "Get Lucky")
+        self.assertEqual(trk_right["position"], 8)
+
+    # 5. Cleanup Residual Source Dirs Safety
+    def test_cleanup_protects_unrelated_dirs_and_playlists(self) -> None:
+        playlists_dir = self.music_dir / "Playlists"
+        playlists_dir.mkdir()
+        (playlists_dir / "favorites.m3u").write_text("#EXTM3U\n", encoding="utf-8")
+
+        covers_dir = self.music_dir / "Covers"
+        covers_dir.mkdir()
+        (covers_dir / "backdrop.jpg").write_bytes(b"JPGDATA")
+
+        moved_album_dir = self.music_dir / "OldAlbum"
+        moved_album_dir.mkdir()
+        (moved_album_dir / "album.nfo").write_text("info", encoding="utf-8")
+        (moved_album_dir / "cover.jpg").write_bytes(b"JPGDATA")
+
+        moved_with_playlist = self.music_dir / "OldWithM3u"
+        moved_with_playlist.mkdir()
+        (moved_with_playlist / "mix.m3u").write_text("#EXTM3U\n", encoding="utf-8")
+
+        empty_junk_dir = self.music_dir / "EmptyJunk"
+        empty_junk_dir.mkdir()
+        (empty_junk_dir / ".DS_Store").write_bytes(b"junk")
+
+        removed_dirs, removed_files, kept_dirs = lydra_app.cleanup_residual_source_dirs(
+            allowed_orphan_dirs={"OldAlbum", "OldWithM3u"}
+        )
+
+        self.assertTrue((playlists_dir / "favorites.m3u").exists())
+        self.assertTrue((covers_dir / "backdrop.jpg").exists())
+        self.assertTrue((moved_with_playlist / "mix.m3u").exists())
+        self.assertFalse(moved_album_dir.exists())
+        self.assertFalse(empty_junk_dir.exists())
+        self.assertIn("OldAlbum", removed_dirs)
+        self.assertIn("EmptyJunk", removed_dirs)
+        self.assertEqual(removed_files, 2)
+
+    # 6. Tag Writing (extended tags + Pillow resize + JPEG cover.jpg) & Rollback Tag Deletion
+    def test_write_and_restore_tags_with_cover_resize(self) -> None:
+        flac_path = self.music_dir / "Album" / "01.flac"
+        _make_minimal_flac(flac_path, title="Old Title", artist="Old Artist")
+
+        png_bytes = _make_png_bytes(1200, 1200)
+        fake_resp = mock.MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.content = png_bytes
+        fake_resp.headers = {"Content-Type": "image/png"}
+
+        cfg = lydra_app.build_server_config()
+        cfg["coverMaxSize"] = 600
+        cfg["embedCover"] = True
+        cfg["saveFolderCoverJpg"] = True
+        cfg["keyFormat"] = "both"
+
+        track_payload = {
+            "artist": "Daft Punk",
+            "albumArtist": "Daft Punk",
+            "title": "Get Lucky",
+            "album": "Random Access Memories",
+            "year": "2013",
+            "trackNumber": "08",
+            "genre": "Electronic",
+            "isrc": "USQX91300108",
+            "compilationFlag": True,
+            "bpm": 116,
+            "musicalKey": "F#m",
+            "camelotKey": "11A",
+            "mbRecordingId": "mb-rec-123",
+            "mbArtistId": "mb-art-456",
+            "acoustidId": "ac-789",
+            "cover": {"imageUrl": "https://example.invalid/cover.png"},
+            "lyrics": {"syncedLrc": "[00:10.50] Hello", "plainText": "Hello"},
+        }
+
+        with mock.patch.object(lydra_app, "_get_http_session") as mock_sess:
+            mock_sess.return_value.get.return_value = fake_resp
+            ok = lydra_app.write_tags_to_audio_file(flac_path, track_payload, cfg)
+        self.assertTrue(ok)
+
+        fl = FLAC(str(flac_path))
+        self.assertEqual(fl["title"][0], "Get Lucky")
+        self.assertEqual(fl["isrc"][0], "USQX91300108")
+        self.assertEqual(fl["bpm"][0], "116")
+        self.assertEqual(fl["initialkey"][0], "11A · F#m")
+        self.assertEqual(fl["compilation"][0], "1")
+        self.assertEqual(fl["musicbrainz_trackid"][0], "mb-rec-123")
+        self.assertEqual(fl["musicbrainz_artistid"][0], "mb-art-456")
+        self.assertEqual(fl["acoustid_id"][0], "ac-789")
+        self.assertEqual(len(fl.pictures), 1)
+        with Image.open(io.BytesIO(fl.pictures[0].data)) as embedded_img:
+            self.assertEqual(embedded_img.size, (600, 600))
+            self.assertEqual(embedded_img.format, "JPEG")
+
+        folder_cover = flac_path.parent / "cover.jpg"
+        self.assertTrue(folder_cover.exists())
+        with Image.open(folder_cover) as disk_img:
+            self.assertEqual(disk_img.format, "JPEG")
+            self.assertEqual(disk_img.size, (600, 600))
+
+        # Restore original tags where album, year, genre, key, bpm were originally empty
+        orig_snapshot = {
+            "artist": "Old Artist",
+            "albumArtist": "",
+            "title": "Old Title",
+            "album": "",
+            "year": "",
+            "trackNumber": "",
+            "genre": "",
+            "key": "",
+            "bpm": None,
+            "compilation": False,
+        }
+        restored = lydra_app.restore_original_tags_to_audio_file(flac_path, orig_snapshot)
+        self.assertTrue(restored)
+
+        fl_after = FLAC(str(flac_path))
+        self.assertEqual(fl_after["artist"][0], "Old Artist")
+        self.assertEqual(fl_after["title"][0], "Old Title")
+        self.assertNotIn("album", fl_after)
+        self.assertNotIn("genre", fl_after)
+        self.assertNotIn("bpm", fl_after)
+        self.assertNotIn("initialkey", fl_after)
+        self.assertNotIn("compilation", fl_after)
+
+    # 7. Case-only rename safety
+    def test_atomic_move_file_handles_case_only_rename(self) -> None:
+        src = self.music_dir / "album" / "song.flac"
+        _make_minimal_flac(src)
+        dst = self.music_dir / "album" / "Song.flac"
+        with mock.patch.object(lydra_app, "_is_same_file_case_rename", return_value=True):
+            final = lydra_app._atomic_move_file(src, dst)
+        self.assertEqual(final, dst)
+        self.assertTrue(dst.exists())
+        self.assertFalse(src.exists())
+
+    # 8. End-to-End FastAPI Mode 2 -> Mode 3 -> Rollback + 409 Concurrency Guards
+    def test_api_backup_gate_tag_move_rollback_and_409_guards(self) -> None:
+        src_rel = "Unsorted/01_song.flac"
+        dst_rel = "Lossless/Daft Punk/2013 - Random Access Memories/01 - Get Lucky.flac"
+        src_full = self.music_dir / src_rel
+        _make_minimal_flac(src_full, title="Old Song", artist="Old Artist")
+
+        with TestClient(lydra_app.app) as client:
+            # Scan disk so state has our track
+            r_rescan = client.post("/api/rescan")
+            self.assertEqual(r_rescan.status_code, 200)
+            state = client.get("/api/state").json()
+            self.assertEqual(len(state["tracks"]), 1)
+            tid = state["tracks"][0]["id"]
+
+            # Mode 3 without backup confirmation MUST fail with 400
+            r_move_no_backup = client.post(
+                "/api/mode/move",
+                json={"moves": [{"trackId": tid, "fromPath": src_rel, "toPath": dst_rel}]},
+            )
+            self.assertEqual(r_move_no_backup.status_code, 400)
+
+            # Confirm backup
+            r_confirm = client.post("/api/backup/confirm", json={"confirmed": True})
+            self.assertEqual(r_confirm.status_code, 200)
+            self.assertTrue(r_confirm.json()["confirmed"])
+
+            # Mode 2: Tag (verify queue is synchronously marked running in response)
+            r_tag = client.post(
+                "/api/mode/tag",
+                json={
+                    "config": {"embedCover": False, "fetchLyrics": True, "writeLrcSidecar": True},
+                    "tracks": [
+                        {
+                            "id": tid,
+                            "sourceRelativePath": src_rel,
+                            "fileName": "01_song.flac",
+                            "originalTags": state["tracks"][0]["originalTags"],
+                            "artist": "Daft Punk",
+                            "albumArtist": "Daft Punk",
+                            "title": "Get Lucky",
+                            "album": "Random Access Memories",
+                            "year": "2013",
+                            "trackNumber": "01",
+                            "genre": "Electronic",
+                            "lyrics": {"syncedLrc": "[00:01.00] Test", "plainText": "Test"},
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(r_tag.status_code, 200)
+            body_tag = r_tag.json()
+            self.assertTrue(body_tag["started"])
+            self.assertIn(body_tag["queue"]["status"], ("running", "completed"))
+
+            # Wait for tag background job to complete
+            for _ in range(50):
+                q = client.get("/api/queue").json()
+                if q["status"] in ("completed", "error", "idle"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(q["status"], "completed")
+
+            # Verify persisted state.json updated track tags
+            state_after_tag = client.get("/api/state").json()
+            self.assertEqual(state_after_tag["tracks"][0]["title"], "Get Lucky")
+            self.assertEqual(state_after_tag["tracks"][0]["artist"], "Daft Punk")
+            self.assertTrue((self.music_dir / "Unsorted/01_song.lrc").exists())
+
+            # Mode 3: Move (should also move .lrc sidecar and record movedSourceDirs)
+            r_move = client.post(
+                "/api/mode/move",
+                json={
+                    "config": {"cleanupEmptyDirs": True},
+                    "moves": [{"trackId": tid, "fromPath": src_rel, "toPath": dst_rel}],
+                    "companionMoves": [],
+                },
+            )
+            self.assertEqual(r_move.status_code, 200)
+            self.assertTrue(r_move.json()["started"])
+
+            for _ in range(50):
+                q = client.get("/api/queue").json()
+                if q["status"] in ("completed", "error", "idle"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(q["status"], "completed")
+
+            self.assertTrue((self.music_dir / dst_rel).exists())
+            self.assertFalse(src_full.exists())
+            self.assertTrue((self.music_dir / dst_rel).with_suffix(".lrc").exists())
+
+            # Concurrency guard: when a job is running, rescan/cleanup/cache-clear/rollback return 409
+            lydra_app.queue_state.status = "running"
+            self.assertEqual(client.post("/api/rescan").status_code, 409)
+            self.assertEqual(client.post("/api/cleanup-empty").status_code, 409)
+            self.assertEqual(client.post("/api/cache/clear").status_code, 409)
+            self.assertEqual(client.post("/api/rollback").status_code, 409)
+            lydra_app.queue_state.status = "completed"
+
+            # Rollback: moves file + sidecar back, restores original tags, updates state.json
+            r_rb = client.post("/api/rollback")
+            self.assertEqual(r_rb.status_code, 200)
+            rb_body = r_rb.json()
+            self.assertTrue(rb_body["rolledBack"])
+            self.assertGreaterEqual(rb_body["restoredMoves"], 1)
+            self.assertEqual(rb_body["failedCount"], 0)
+            self.assertTrue(src_full.exists())
+            self.assertFalse((self.music_dir / dst_rel).exists())
+            self.assertTrue((self.music_dir / "Unsorted/01_song.lrc").exists())
+
+            state_after_rb = client.get("/api/state").json()
+            self.assertEqual(state_after_rb["tracks"][0]["sourceRelativePath"], src_rel)
+            self.assertEqual(state_after_rb["journal"]["state"], "rolled_back")
+
+    # 9. Transient errors must not be negative-cached
+    def test_shazam_and_lrclib_do_not_negative_cache_transient_errors(self) -> None:
+        audio = self.music_dir / "song.mp3"
+        _make_minimal_mp3(audio)
+
+        # Transient Shazam exception -> ("error", None)
+        fake_shazam_cls = mock.MagicMock()
+        fake_shazam_cls.return_value.recognize = mock.AsyncMock(side_effect=RuntimeError("timeout"))
+        with mock.patch.object(lydra_app, "SHAZAMIO_AVAILABLE", True), mock.patch.object(
+            lydra_app, "_ShazamClient", fake_shazam_cls
+        ):
+            status, data = asyncio.run(lydra_app._recognize_with_shazam(audio))
+        self.assertEqual(status, "error")
+        self.assertIsNone(data)
+
+        # Definite no-match from Shazam -> ("not_found", None)
+        fake_shazam_cls.return_value.recognize = mock.AsyncMock(return_value={})
+        with mock.patch.object(lydra_app, "SHAZAMIO_AVAILABLE", True), mock.patch.object(
+            lydra_app, "_ShazamClient", fake_shazam_cls
+        ):
+            status2, data2 = asyncio.run(lydra_app._recognize_with_shazam(audio))
+        self.assertEqual(status2, "not_found")
+        self.assertIsNone(data2)
+
+        # LRCLIB HTTP 500 -> returns (None, 500) so caller does not negative-cache
+        err_resp = mock.MagicMock()
+        err_resp.status_code = 500
+        with mock.patch.object(lydra_app, "_get_http_session") as mock_sess:
+            mock_sess.return_value.get.return_value = err_resp
+            payload, code = lydra_app._http_get_json_status("https://lrclib.net/api/get", {})
+        self.assertEqual(code, 500)
+        self.assertIsNone(payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

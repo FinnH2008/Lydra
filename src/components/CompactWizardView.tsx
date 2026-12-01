@@ -50,7 +50,7 @@ import {
   EvaluatedTrackPlan,
   PipelineConfig,
   RollbackJournal,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 interface CompactWizardViewProps {
   tracks: AudioTrack[];
@@ -261,6 +261,8 @@ export function CompactWizardView({
   const [analysisFilter, setAnalysisFilter] = useState<AnalysisResultFilter>('all');
   const [analysisSearch, setAnalysisSearch] = useState('');
   const [analysisVisibleLimit, setAnalysisVisibleLimit] = useState(30);
+  const [visibleArtistClusters, setVisibleArtistClusters] = useState(25);
+  const [visibleDuplicateGroups, setVisibleDuplicateGroups] = useState(25);
   const totalReviewCount = report.reviewLosslessCount + report.reviewLossyCount;
 
   const [reviewTab, setReviewTab] = useState<'artists' | 'duplicates' | 'review'>(() =>
@@ -273,6 +275,14 @@ export function CompactWizardView({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const queueBusy = queue.status === 'running' || queue.status === 'paused';
+  const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+  const canRollback = useMemo(
+    () =>
+      !queueBusy &&
+      journal.state !== 'rolled_back' &&
+      journal.entries.some((e) => e.status === 'done'),
+    [journal.entries, journal.state, queueBusy]
+  );
 
   const progress = useMemo(
     () =>
@@ -510,9 +520,7 @@ export function CompactWizardView({
         ref={folderInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is standard in Chromium/Safari/Firefox for folder ingestion
         webkitdirectory=""
-        directory=""
         onChange={handleFolderChange}
         className="hidden"
         aria-label="Lokalen Musikordner auswählen"
@@ -812,6 +820,21 @@ export function CompactWizardView({
                     </div>
 
                     <div className="mt-6 pt-5 border-t border-[#1F2737] flex flex-wrap items-center gap-2.5">
+                      {backendConnected && tracks.length === 0 && (
+                        <button
+                          type="button"
+                          disabled={queueBusy}
+                          onClick={() => {
+                            onStartPrimaryAction();
+                            goToStep('analyze');
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-sm hover:bg-sky-300 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+                        >
+                          <Play className="h-4 w-4" />
+                          <span>Bibliothek jetzt scannen &amp; analysieren</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         disabled={backendChecking}
@@ -825,8 +848,9 @@ export function CompactWizardView({
                       {backendConnected && (
                         <button
                           type="button"
+                          disabled={queueBusy}
                           onClick={onRescanBackend}
-                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#0B0E14] border border-[#1F2737] text-slate-300 font-medium text-sm hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#0B0E14] border border-[#1F2737] text-slate-300 font-medium text-sm hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
                         >
                           <FolderOpen className="h-4 w-4" />
                           <span>Neu scannen</span>
@@ -1085,7 +1109,9 @@ export function CompactWizardView({
                       <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
                         <div>
                           <div className="text-sm font-medium text-slate-200">Cover-Art abrufen</div>
-                          <div className="text-xs text-slate-400">Cover Art Archive · min. 1000×1000</div>
+                          <div className="text-xs text-slate-400">
+                            Cover Art Archive · bis {config.coverMaxSize}×{config.coverMaxSize} px
+                          </div>
                         </div>
                         <input
                           type="checkbox"
@@ -1100,7 +1126,9 @@ export function CompactWizardView({
                       <label className="flex items-center justify-between gap-4 cursor-pointer min-h-[40px]">
                         <div>
                           <div className="text-sm font-medium text-slate-200">Synced Lyrics (.lrc)</div>
-                          <div className="text-xs text-slate-400">LRCLIB · Eingebettet &amp; als Sidecar</div>
+                          <div className="text-xs text-slate-400">
+                            LRCLIB · Eingebettet{config.writeLrcSidecar ? ' & als Sidecar' : ''}
+                          </div>
                         </div>
                         <input
                           type="checkbox"
@@ -1485,61 +1513,77 @@ export function CompactWizardView({
                             </p>
                           </div>
                         ) : (
-                          openArtistClusters.map((cluster) => (
-                            <div
-                              key={cluster.id}
-                              className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                            >
-                              <div className="space-y-1 min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-display text-base font-semibold text-slate-100">
-                                    {cluster.canonicalName}
-                                  </span>
-                                  <span className="text-xs text-slate-400 font-mono tabular-nums">
-                                    · {Math.round(cluster.similarityScore * 100)} % Ähnlichkeit
-                                  </span>
-                                  {cluster.status === 'user_confirmed' && (
-                                    <span className="text-xs text-emerald-400 font-medium">
-                                      · Zusammengeführt
+                          <>
+                            {openArtistClusters.slice(0, visibleArtistClusters).map((cluster) => (
+                              <div
+                                key={cluster.id}
+                                className="rounded-xl bg-[#0B0E14] border border-[#1F2737] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                              >
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-display text-base font-semibold text-slate-100">
+                                      {cluster.canonicalName}
                                     </span>
-                                  )}
-                                  {cluster.status === 'split_kept' && (
-                                    <span className="text-xs text-slate-400 font-medium">
-                                      · Getrennt gelassen
+                                    <span className="text-xs text-slate-400 font-mono tabular-nums">
+                                      · {Math.round(cluster.similarityScore * 100)} % Ähnlichkeit
                                     </span>
-                                  )}
+                                    {cluster.status === 'user_confirmed' && (
+                                      <span className="text-xs text-emerald-400 font-medium">
+                                        · Zusammengeführt
+                                      </span>
+                                    )}
+                                    {cluster.status === 'split_kept' && (
+                                      <span className="text-xs text-slate-400 font-medium">
+                                        · Getrennt gelassen
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-slate-400 truncate">
+                                    Varianten: {cluster.variants.join(' · ')}
+                                  </p>
                                 </div>
-                                <p className="text-xs text-slate-400 truncate">
-                                  Varianten: {cluster.variants.join(' · ')}
-                                </p>
-                              </div>
 
-                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onSetClusterDecision(cluster.id, 'user_confirmed')}
+                                    className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                      cluster.status === 'user_confirmed'
+                                        ? 'bg-emerald-400 text-slate-950'
+                                        : 'bg-[#19202D] text-slate-200 hover:bg-sky-400 hover:text-slate-950'
+                                    }`}
+                                  >
+                                    Zusammenführen
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onSetClusterDecision(cluster.id, 'split_kept')}
+                                    className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                      cluster.status === 'split_kept'
+                                        ? 'bg-slate-600 text-white'
+                                        : 'bg-[#131822] border border-[#1F2737] text-slate-300 hover:text-slate-100'
+                                    }`}
+                                  >
+                                    Trennen
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                            {openArtistClusters.length > visibleArtistClusters && (
+                              <div className="pt-2 flex items-center justify-between gap-3 text-xs">
+                                <span className="font-mono text-slate-400">
+                                  Zeige {visibleArtistClusters} von {openArtistClusters.length} Vorschlägen
+                                </span>
                                 <button
                                   type="button"
-                                  onClick={() => onSetClusterDecision(cluster.id, 'user_confirmed')}
-                                  className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                                    cluster.status === 'user_confirmed'
-                                      ? 'bg-emerald-400 text-slate-950'
-                                      : 'bg-[#19202D] text-slate-200 hover:bg-sky-400 hover:text-slate-950'
-                                  }`}
+                                  onClick={() => setVisibleArtistClusters((n) => n + 25)}
+                                  className="px-3.5 py-2 rounded-lg bg-[#19202D] border border-[#283449] text-sky-300 font-medium hover:border-sky-400 cursor-pointer"
                                 >
-                                  Zusammenführen
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onSetClusterDecision(cluster.id, 'split_kept')}
-                                  className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                    cluster.status === 'split_kept'
-                                      ? 'bg-slate-600 text-white'
-                                      : 'bg-[#131822] border border-[#1F2737] text-slate-300 hover:text-slate-100'
-                                  }`}
-                                >
-                                  Trennen
+                                  Weitere 25 anzeigen
                                 </button>
                               </div>
-                            </div>
-                          ))
+                            )}
+                          </>
                         )}
                       </motion.div>
                     )}
@@ -1564,225 +1608,255 @@ export function CompactWizardView({
                             </p>
                           </div>
                         ) : (
-                          actionableDuplicates.map((group) => {
-                            const groupTracks = group.trackIds
-                              .map((id) => tracks.find((t) => t.id === id))
-                              .filter((t): t is AudioTrack => Boolean(t));
+                          <>
+                            {actionableDuplicates.slice(0, visibleDuplicateGroups).map((group) => {
+                              const groupTracks = group.trackIds
+                                .map((id) => trackById.get(id))
+                                .filter((t): t is AudioTrack => Boolean(t));
 
-                            const decisionLabel =
-                              group.decision === 'confirmed'
-                                ? 'Duplikat → _Duplikate/'
-                                : group.decision === 'keep_both'
-                                  ? 'Alle Dateien behalten'
-                                  : 'Entscheidung offen';
+                              const decisionLabel =
+                                group.decision === 'confirmed'
+                                  ? 'Bestätigt · → _Duplikate/'
+                                  : group.decision === 'keep_both'
+                                    ? 'Alle Dateien behalten'
+                                    : 'Noch unbestätigt (bleibt vorerst)';
 
-                            const decisionColor =
-                              group.decision === 'confirmed'
-                                ? 'text-emerald-400'
-                                : group.decision === 'keep_both'
-                                  ? 'text-sky-400'
-                                  : 'text-amber-400';
+                              const decisionColor =
+                                group.decision === 'confirmed'
+                                  ? 'text-emerald-400'
+                                  : group.decision === 'keep_both'
+                                    ? 'text-sky-400'
+                                    : 'text-amber-400';
 
-                            return (
-                              <div
-                                key={group.id}
-                                className="rounded-2xl bg-[#0B0E14] border border-[#1F2737] p-5 space-y-4"
-                              >
-                                {/* Duplicate Group Header */}
-                                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#1F2737]">
-                                  <div className="space-y-1 min-w-0">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <h3 className="font-display text-lg font-bold text-slate-50 truncate">
-                                        {group.canonicalArtist} — {group.title}
-                                      </h3>
-                                      <span className={`text-xs font-semibold ${decisionColor}`}>
-                                        · {decisionLabel}
-                                      </span>
+                              return (
+                                <div
+                                  key={group.id}
+                                  className="rounded-2xl bg-[#0B0E14] border border-[#1F2737] p-5 space-y-4"
+                                >
+                                  {/* Duplicate Group Header */}
+                                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#1F2737]">
+                                    <div className="space-y-1 min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <h3 className="font-display text-lg font-bold text-slate-50 truncate">
+                                          {group.canonicalArtist} — {group.title}
+                                        </h3>
+                                        <span className={`text-xs font-semibold ${decisionColor}`}>
+                                          · {decisionLabel}
+                                        </span>
+                                      </div>
+                                      <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                                        <span>{MATCH_REASON_LABELS[group.matchReason]}</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="text-slate-300">
+                                          {TIEBREAKER_LABELS[group.tiebreakerReason]}
+                                        </span>
+                                      </div>
                                     </div>
-                                    <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
-                                      <span>{MATCH_REASON_LABELS[group.matchReason]}</span>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="text-slate-300">
-                                        {TIEBREAKER_LABELS[group.tiebreakerReason]}
-                                      </span>
-                                    </div>
-                                  </div>
 
-                                  {/* Group Decision Segmented Action */}
-                                  <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#131822] border border-[#1F2737] shrink-0 self-start lg:self-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => onSetDuplicateDecision(group.id, 'confirmed')}
-                                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                                        group.decision === 'confirmed'
-                                          ? 'bg-emerald-400 text-slate-950'
-                                          : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
-                                      }`}
-                                    >
-                                      In _Duplikate/ verschieben
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => onSetDuplicateDecision(group.id, 'keep_both')}
-                                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                        group.decision === 'keep_both'
-                                          ? 'bg-sky-400 text-slate-950 font-semibold'
-                                          : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
-                                      }`}
-                                    >
-                                      Alle behalten
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Side-by-Side Audio File Comparison Cards */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
-                                  {groupTracks.map((track) => {
-                                    const isOriginal = track.id === group.selectedOriginalId;
-                                    const isRecommended = track.id === group.recommendedOriginalId;
-                                    const plan = trackPlans.get(track.id);
-                                    const isLossless = plan?.codecQuality === 'lossless';
-                                    const willMoveToDuplicates =
-                                      !isOriginal && group.decision !== 'keep_both';
-
-                                    return (
-                                      <motion.div
-                                        key={track.id}
-                                        layout
-                                        transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-                                        className={`rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
-                                          isOriginal
-                                            ? 'bg-emerald-400/[0.06] border-emerald-400/45'
-                                            : willMoveToDuplicates
-                                              ? 'bg-amber-400/[0.04] border-amber-400/30'
-                                              : 'bg-[#131822] border-[#1F2737]'
+                                    {/* Group Decision Segmented Action */}
+                                    <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[#131822] border border-[#1F2737] shrink-0 self-start lg:self-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => onSetDuplicateDecision(group.id, 'confirmed')}
+                                        className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                          group.decision === 'confirmed'
+                                            ? 'bg-emerald-400 text-slate-950'
+                                            : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
                                         }`}
                                       >
-                                        <div className="space-y-3">
-                                          {/* Top Status Row */}
-                                          <div className="flex items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2 min-w-0">
-                                              {isOriginal ? (
-                                                <Crown className="h-4 w-4 text-emerald-400 shrink-0" />
-                                              ) : (
-                                                <Copy className="h-4 w-4 text-amber-400 shrink-0" />
+                                        In _Duplikate/ verschieben
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => onSetDuplicateDecision(group.id, 'keep_both')}
+                                        className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                          group.decision === 'keep_both'
+                                            ? 'bg-sky-400 text-slate-950 font-semibold'
+                                            : 'text-slate-300 hover:bg-[#19202D] hover:text-slate-100'
+                                        }`}
+                                      >
+                                        Alle behalten
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* Side-by-Side Audio File Comparison Cards */}
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
+                                    {groupTracks.map((track) => {
+                                      const isOriginal = track.id === group.selectedOriginalId;
+                                      const isRecommended = track.id === group.recommendedOriginalId;
+                                      const plan = trackPlans.get(track.id);
+                                      const isLossless = plan?.codecQuality === 'lossless';
+                                      const confirmedMove =
+                                        !isOriginal && group.decision === 'confirmed';
+                                      const pendingCandidate =
+                                        !isOriginal && group.decision === 'pending';
+
+                                      return (
+                                        <motion.div
+                                          key={track.id}
+                                          layout
+                                          transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+                                          className={`rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
+                                            isOriginal
+                                              ? 'bg-emerald-400/[0.06] border-emerald-400/45'
+                                              : confirmedMove
+                                                ? 'bg-amber-400/[0.04] border-amber-400/35'
+                                                : pendingCandidate
+                                                  ? 'bg-[#131822] border-amber-400/20'
+                                                  : 'bg-[#131822] border-[#1F2737]'
+                                          }`}
+                                        >
+                                          <div className="space-y-3">
+                                            {/* Top Status Row */}
+                                            <div className="flex items-center justify-between gap-2">
+                                              <div className="flex items-center gap-2 min-w-0">
+                                                {isOriginal ? (
+                                                  <Crown className="h-4 w-4 text-emerald-400 shrink-0" />
+                                                ) : (
+                                                  <Copy
+                                                    className={`h-4 w-4 shrink-0 ${
+                                                      confirmedMove
+                                                        ? 'text-amber-400'
+                                                        : 'text-slate-400'
+                                                    }`}
+                                                  />
+                                                )}
+                                                <span
+                                                  className={`text-xs font-semibold truncate ${
+                                                    isOriginal
+                                                      ? 'text-emerald-300'
+                                                      : confirmedMove
+                                                        ? 'text-amber-300'
+                                                        : pendingCandidate
+                                                          ? 'text-slate-300'
+                                                          : 'text-sky-300'
+                                                  }`}
+                                                >
+                                                  {isOriginal
+                                                    ? 'Original · Bleibt im Album'
+                                                    : confirmedMove
+                                                      ? 'Bestätigt · → _Duplikate/'
+                                                      : pendingCandidate
+                                                        ? 'Empfehlung · Noch unbestätigt'
+                                                        : 'Bleibt ebenfalls erhalten'}
+                                                </span>
+                                              </div>
+                                              {isRecommended && (
+                                                <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                                                  Empfohlen
+                                                </span>
                                               )}
-                                              <span
-                                                className={`text-xs font-semibold truncate ${
-                                                  isOriginal
-                                                    ? 'text-emerald-300'
-                                                    : willMoveToDuplicates
-                                                      ? 'text-amber-300'
-                                                      : 'text-sky-300'
+                                            </div>
+
+                                            {/* Format Monogram + File Name */}
+                                            <div className="flex items-start gap-3">
+                                              <div
+                                                className={`h-11 w-14 rounded-lg border flex flex-col items-center justify-center font-mono shrink-0 ${
+                                                  isLossless
+                                                    ? 'bg-sky-400/12 border-sky-400/30 text-sky-300'
+                                                    : 'bg-[#19202D] border-[#263248] text-slate-300'
                                                 }`}
                                               >
-                                                {isOriginal
-                                                  ? 'Original · Bleibt im Album'
-                                                  : willMoveToDuplicates
-                                                    ? 'Duplikat · → _Duplikate/'
-                                                    : 'Bleibt ebenfalls erhalten'}
-                                              </span>
+                                                <span className="text-xs font-bold leading-none">
+                                                  {formatShortCodec(track.codec, track.extension)}
+                                                </span>
+                                                <span className="text-[9px] text-slate-400 mt-1 leading-none">
+                                                  {isLossless ? 'Lossless' : 'Lossy'}
+                                                </span>
+                                              </div>
+
+                                              <div className="min-w-0 flex-1">
+                                                <div
+                                                  className="text-sm font-semibold text-slate-100 truncate"
+                                                  title={track.fileName}
+                                                >
+                                                  {track.fileName}
+                                                </div>
+                                                <div
+                                                  className="text-[11px] font-mono text-slate-500 truncate mt-0.5"
+                                                  title={track.sourceRelativePath}
+                                                >
+                                                  {track.sourceRelativePath}
+                                                </div>
+                                              </div>
                                             </div>
-                                            {isRecommended && (
-                                              <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
-                                                Empfohlen
+
+                                            {/* Clean Technical Spec Grid */}
+                                            <div className="grid grid-cols-[minmax(0,1.8fr)_minmax(0,0.7fr)_minmax(0,0.55fr)] gap-3 pt-2 border-t border-[#1F2737]/80 text-xs">
+                                              <div className="min-w-0">
+                                                <div className="text-[11px] text-slate-500">Qualität</div>
+                                                <div
+                                                  className="font-mono tabular-nums text-slate-200 mt-0.5 truncate"
+                                                  title={formatAudioSpecs(track)}
+                                                >
+                                                  {formatAudioSpecs(track)}
+                                                </div>
+                                              </div>
+                                              <div>
+                                                <div className="text-[11px] text-slate-500">Größe</div>
+                                                <div className="font-mono tabular-nums text-slate-200 mt-0.5">
+                                                  {formatBytes(track.sizeBytes)}
+                                                </div>
+                                              </div>
+                                              <div>
+                                                <div className="text-[11px] text-slate-500">Dauer</div>
+                                                <div className="font-mono tabular-nums text-slate-200 mt-0.5">
+                                                  {formatDuration(track.durationSec)}
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </div>
+
+                                          {/* Per-File Footer Actions */}
+                                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2737]/80">
+                                            {isOriginal ? (
+                                              <span className="text-xs text-emerald-400 font-medium flex items-center gap-1.5">
+                                                <Check className="h-3.5 w-3.5" />
+                                                <span>Als Original aktiv</span>
                                               </span>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  onSelectDuplicateOriginal(group.id, track.id)
+                                                }
+                                                className="px-3 py-1.5 min-h-[34px] rounded-lg bg-[#19202D] border border-[#2A364B] text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+                                              >
+                                                Als Original wählen
+                                              </button>
                                             )}
-                                          </div>
 
-                                          {/* Format Monogram + File Name */}
-                                          <div className="flex items-start gap-3">
-                                            <div
-                                              className={`h-11 w-14 rounded-lg border flex flex-col items-center justify-center font-mono shrink-0 ${
-                                                isLossless
-                                                  ? 'bg-sky-400/12 border-sky-400/30 text-sky-300'
-                                                  : 'bg-[#19202D] border-[#263248] text-slate-300'
-                                              }`}
-                                            >
-                                              <span className="text-xs font-bold leading-none">
-                                                {formatShortCodec(track.codec, track.extension)}
-                                              </span>
-                                              <span className="text-[9px] text-slate-400 mt-1 leading-none">
-                                                {isLossless ? 'Lossless' : 'Lossy'}
-                                              </span>
-                                            </div>
-
-                                            <div className="min-w-0 flex-1">
-                                              <div
-                                                className="text-sm font-semibold text-slate-100 truncate"
-                                                title={track.fileName}
-                                              >
-                                                {track.fileName}
-                                              </div>
-                                              <div
-                                                className="text-[11px] font-mono text-slate-500 truncate mt-0.5"
-                                                title={track.sourceRelativePath}
-                                              >
-                                                {track.sourceRelativePath}
-                                              </div>
-                                            </div>
-                                          </div>
-
-                                          {/* Clean Technical Spec Grid */}
-                                          <div className="grid grid-cols-[minmax(0,1.8fr)_minmax(0,0.7fr)_minmax(0,0.55fr)] gap-3 pt-2 border-t border-[#1F2737]/80 text-xs">
-                                            <div className="min-w-0">
-                                              <div className="text-[11px] text-slate-500">Qualität</div>
-                                              <div
-                                                className="font-mono tabular-nums text-slate-200 mt-0.5 truncate"
-                                                title={formatAudioSpecs(track)}
-                                              >
-                                                {formatAudioSpecs(track)}
-                                              </div>
-                                            </div>
-                                            <div>
-                                              <div className="text-[11px] text-slate-500">Größe</div>
-                                              <div className="font-mono tabular-nums text-slate-200 mt-0.5">
-                                                {formatBytes(track.sizeBytes)}
-                                              </div>
-                                            </div>
-                                            <div>
-                                              <div className="text-[11px] text-slate-500">Dauer</div>
-                                              <div className="font-mono tabular-nums text-slate-200 mt-0.5">
-                                                {formatDuration(track.durationSec)}
-                                              </div>
-                                            </div>
-                                          </div>
-                                        </div>
-
-                                        {/* Per-File Footer Actions */}
-                                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2737]/80">
-                                          {isOriginal ? (
-                                            <span className="text-xs text-emerald-400 font-medium flex items-center gap-1.5">
-                                              <Check className="h-3.5 w-3.5" />
-                                              <span>Als Original aktiv</span>
-                                            </span>
-                                          ) : (
                                             <button
                                               type="button"
-                                              onClick={() =>
-                                                onSelectDuplicateOriginal(group.id, track.id)
-                                              }
-                                              className="px-3 py-1.5 min-h-[34px] rounded-lg bg-[#19202D] border border-[#2A364B] text-xs font-medium text-slate-200 hover:border-emerald-400/50 hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+                                              onClick={() => onSelectTrack(track.id)}
+                                              className="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-medium text-sky-400 hover:bg-[#19202D] transition-colors cursor-pointer whitespace-nowrap"
                                             >
-                                              Als Original wählen
+                                              Inspektor →
                                             </button>
-                                          )}
-
-                                          <button
-                                            type="button"
-                                            onClick={() => onSelectTrack(track.id)}
-                                            className="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-medium text-sky-400 hover:bg-[#19202D] transition-colors cursor-pointer whitespace-nowrap"
-                                          >
-                                            Inspektor →
-                                          </button>
-                                        </div>
-                                      </motion.div>
-                                    );
-                                  })}
+                                          </div>
+                                        </motion.div>
+                                      );
+                                    })}
+                                  </div>
                                 </div>
+                              );
+                            })}
+                            {actionableDuplicates.length > visibleDuplicateGroups && (
+                              <div className="pt-2 flex items-center justify-between gap-3 text-xs">
+                                <span className="font-mono text-slate-400">
+                                  Zeige {visibleDuplicateGroups} von {actionableDuplicates.length} Duplikat-Gruppen
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setVisibleDuplicateGroups((n) => n + 25)}
+                                  className="px-3.5 py-2 rounded-lg bg-[#19202D] border border-[#283449] text-sky-300 font-medium hover:border-sky-400 cursor-pointer"
+                                >
+                                  Weitere 25 anzeigen
+                                </button>
                               </div>
-                            );
-                          })
+                            )}
+                          </>
                         )}
                       </motion.div>
                     )}
@@ -2144,6 +2218,36 @@ export function CompactWizardView({
                         {pendingReRunCount} manuell korrigierte(r) Track(s) bereit für den Re-Run.
                       </p>
                     )}
+
+                    {queueBusy && (
+                      <div className="rounded-xl bg-[#0B0E14] border border-sky-400/35 p-4 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                          <span className="text-sky-300 truncate pr-3">
+                            {queue.currentTrackLabel || 'Sortiere Dateien atomar …'}
+                          </span>
+                          <span className="text-slate-200 shrink-0">
+                            {queue.processedCount} / {queue.totalCount} ({queuePercent}%)
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-[#19202D] overflow-hidden">
+                          <motion.div
+                            className="h-full bg-sky-400 rounded-full"
+                            animate={{ width: `${queuePercent}%` }}
+                            transition={{ duration: 0.35 }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
+                          <span>ETA: {formatEta(queue.etaSeconds)}</span>
+                          <button
+                            type="button"
+                            onClick={queue.status === 'paused' ? onResumeQueue : onPauseQueue}
+                            className="text-sky-400 hover:text-sky-300 font-sans font-medium cursor-pointer"
+                          >
+                            {queue.status === 'paused' ? 'Fortsetzen' : 'Pausieren'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-3 pt-2">
@@ -2194,15 +2298,16 @@ export function CompactWizardView({
                       <div className="grid grid-cols-2 gap-2.5 pt-1">
                         <button
                           type="button"
+                          disabled={queueBusy}
                           onClick={onCleanupEmptyDirs}
-                          className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-slate-100 hover:border-slate-600 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Leere Ordner</span>
                         </button>
                         <button
                           type="button"
-                          disabled={journal.entries.length === 0}
+                          disabled={!canRollback}
                           onClick={onRollbackJournal}
                           className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0B0E14] border border-[#1F2737] text-xs font-medium text-slate-300 hover:text-amber-300 hover:border-amber-400/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
                         >

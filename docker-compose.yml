@@ -49,6 +49,8 @@ services:
       MAX_PATH_LENGTH: "${MAX_PATH_LENGTH:-240}"
       MOVE_COMPANION_FILES: "${MOVE_COMPANION_FILES:-true}"
       CLEANUP_EMPTY_DIRS: "${CLEANUP_EMPTY_DIRS:-true}"
+      # Optional: Kommagetrennte erlaubte CORS-Origins (leer = nur lokaler Zugriff)
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
     volumes:
       # WICHTIG: Genau ein einzelner Mount fuer atomares Verschieben im selben Dateisystem
       - "${HOST_MUSIC_DIR:-/srv/Music Full Quality}:/music"

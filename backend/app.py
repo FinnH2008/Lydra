@@ -16,21 +16,25 @@ Features:
 from __future__ import annotations
 
 import asyncio
+import base64
 import difflib
 import gc
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import unicodedata
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import requests
@@ -42,9 +46,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 try:
+    from PIL import Image as PILImage  # type: ignore
+except Exception:
+    PILImage = None
+
+try:
     from mutagen import File as MutagenFile  # type: ignore
     from mutagen.flac import FLAC, Picture  # type: ignore
-    from mutagen.id3 import APIC, ID3, SYLT, USLT, ID3NoHeaderError  # type: ignore
+    from mutagen.id3 import APIC, ID3, USLT, ID3NoHeaderError  # type: ignore
     from mutagen.mp4 import MP4, MP4Cover  # type: ignore
 except Exception:
     MutagenFile = None
@@ -53,7 +62,6 @@ except Exception:
     ID3 = None
     APIC = None
     USLT = None
-    SYLT = None
     ID3NoHeaderError = Exception
     MP4 = None
     MP4Cover = None
@@ -243,19 +251,59 @@ COMPANION_EXTS = {
     ".txt",
 }
 
-app = FastAPI(title="Lydra", version="1.2.0")
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    global active_task
+    init_cache_db()
+    static_ok = (STATIC_DIR / "index.html").is_file()
+    print(
+        f"[Lydra] Bereit auf Port 7070 | Web-UI={static_ok} | MUSIC_DIR={MUSIC_DIR} (exists={_path_exists_safe(MUSIC_DIR)}) | AUTO_ANALYZE_ON_START={AUTO_ANALYZE_ON_START}",
+        flush=True,
+    )
+    if AUTO_ANALYZE_ON_START:
+        active_task = asyncio.create_task(_startup_background_pipeline())
+    else:
+        persisted = await asyncio.to_thread(load_persisted_state)
+        if persisted is not None:
+            print(
+                f"[Lydra] Bestehender Stand geladen ({len(persisted.get('tracks') or [])} Tracks).",
+                flush=True,
+            )
+    try:
+        yield
+    finally:
+        if active_task and not active_task.done():
+            active_task.cancel()
 
-cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+
+app = FastAPI(title="Lydra", version="1.3.0", lifespan=_app_lifespan)
+
+_default_cors = (
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
+)
+cors_origins = [
+    o.strip() for o in os.getenv("CORS_ORIGINS", _default_cors).split(",") if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=cors_origins or ["*"],
+    allow_origins=cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-_HTTP_SESSION = requests.Session()
+_HTTP_THREAD_LOCAL = threading.local()
+_JOURNAL_LOCK = threading.RLock()
+_STATE_LOCK = threading.RLock()
+
+
+def _get_http_session() -> requests.Session:
+    sess = getattr(_HTTP_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        _HTTP_THREAD_LOCAL.session = sess
+    return sess
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +314,7 @@ _STATE_CACHE: Optional[Dict[str, Any]] = None
 
 def atomic_write_json(path: Path, payload: Dict[str, Any], compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(path.suffix + f".{threading.get_ident()}.tmp")
     if compact:
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     else:
@@ -287,7 +335,27 @@ def atomic_write_json(path: Path, payload: Dict[str, Any], compact: bool = False
 
 
 def load_journal() -> Dict[str, Any]:
-    if not JOURNAL_PATH.exists():
+    with _JOURNAL_LOCK:
+        if not JOURNAL_PATH.exists():
+            return {
+                "runId": None,
+                "mode": "idle",
+                "state": "idle",
+                "backupConfirmedAt": None,
+                "lastFsyncIso": None,
+                "entries": [],
+                "removedEmptyDirs": [],
+                "movedSourceDirs": [],
+            }
+        try:
+            data = json.loads(JOURNAL_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("entries", [])
+                data.setdefault("removedEmptyDirs", [])
+                data.setdefault("movedSourceDirs", [])
+                return data
+        except Exception:
+            pass
         return {
             "runId": None,
             "mode": "idle",
@@ -296,19 +364,13 @@ def load_journal() -> Dict[str, Any]:
             "lastFsyncIso": None,
             "entries": [],
             "removedEmptyDirs": [],
+            "movedSourceDirs": [],
         }
-    try:
-        return json.loads(JOURNAL_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {
-            "runId": None,
-            "mode": "idle",
-            "state": "idle",
-            "backupConfirmedAt": None,
-            "lastFsyncIso": None,
-            "entries": [],
-            "removedEmptyDirs": [],
-        }
+
+
+def save_journal(journal: Dict[str, Any]) -> None:
+    with _JOURNAL_LOCK:
+        atomic_write_json(JOURNAL_PATH, journal)
 
 
 def _normalize_release_obj(rel: Any, fallback_duration: int = 0) -> Optional[Dict[str, Any]]:
@@ -472,24 +534,26 @@ def _compact_track_for_bulk_state(t: Dict[str, Any]) -> Dict[str, Any]:
 
 def load_persisted_state() -> Optional[Dict[str, Any]]:
     global _STATE_CACHE
-    if _STATE_CACHE is not None:
-        return _STATE_CACHE
-    if not STATE_PATH.exists():
-        return None
-    try:
-        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            _STATE_CACHE = _normalize_state_compat(data)
+    with _STATE_LOCK:
+        if _STATE_CACHE is not None:
             return _STATE_CACHE
-        return None
-    except Exception:
-        return None
+        if not STATE_PATH.exists():
+            return None
+        try:
+            data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _STATE_CACHE = _normalize_state_compat(data)
+                return _STATE_CACHE
+            return None
+        except Exception:
+            return None
 
 
 def save_persisted_state(state: Dict[str, Any]) -> None:
     global _STATE_CACHE
-    _STATE_CACHE = state
-    atomic_write_json(STATE_PATH, state, compact=True)
+    with _STATE_LOCK:
+        _STATE_CACHE = state
+        atomic_write_json(STATE_PATH, state, compact=True)
 
 
 def safe_resolve_under_music(rel_path: str) -> Path:
@@ -611,8 +675,14 @@ def read_cache_stats() -> Dict[str, Any]:
         ).fetchone()
     return {
         "dbPath": str(CACHE_DB_PATH),
-        "fingerprintEntries": counts.get("fingerprint", 0),
-        "mbReleaseEntries": counts.get("mb_release", 0),
+        "fingerprintEntries": counts.get("fingerprint", 0) + counts.get("shazam", 0),
+        "mbReleaseEntries": (
+            counts.get("mb_release", 0)
+            + counts.get("mb_rec_id", 0)
+            + counts.get("discogs", 0)
+            + counts.get("discogs_rel", 0)
+            + counts.get("deezer", 0)
+        ),
         "coverEntries": counts.get("cover", 0),
         "lyricsEntries": counts.get("lyrics", 0),
         "lastCheckpointIso": cp[1] if cp else None,
@@ -733,6 +803,110 @@ IGNORED_DIR_NAMES = {
 }
 
 
+_CAMELOT_MAP: Dict[Tuple[str, str], str] = {
+    ("C", "major"): "8B", ("G", "major"): "9B", ("D", "major"): "10B",
+    ("A", "major"): "11B", ("E", "major"): "12B", ("B", "major"): "1B",
+    ("F#", "major"): "2B", ("Gb", "major"): "2B", ("C#", "major"): "3B",
+    ("Db", "major"): "3B", ("Ab", "major"): "4B", ("G#", "major"): "4B",
+    ("Eb", "major"): "5B", ("D#", "major"): "5B", ("Bb", "major"): "6B",
+    ("A#", "major"): "6B", ("F", "major"): "7B",
+    ("A", "minor"): "8A", ("E", "minor"): "9A", ("B", "minor"): "10A",
+    ("F#", "minor"): "11A", ("Gb", "minor"): "11A", ("C#", "minor"): "12A",
+    ("Db", "minor"): "12A", ("G#", "minor"): "1A", ("Ab", "minor"): "1A",
+    ("D#", "minor"): "2A", ("Eb", "minor"): "2A", ("A#", "minor"): "3A",
+    ("Bb", "minor"): "3A", ("F", "minor"): "4A", ("C", "minor"): "5A",
+    ("G", "minor"): "6A", ("D", "minor"): "7A",
+}
+
+
+def _detect_embedded_cover(path: Path) -> bool:
+    """Prueft zuverlaessig auf eingebettetes Cover ueber alle Formate (FLAC, MP3/ID3, M4A/MP4, OGG/Opus, WAV/AIFF)."""
+    if MutagenFile is None:
+        return False
+    raw_mf = None
+    try:
+        raw_mf = MutagenFile(str(path), easy=False)
+        if raw_mf is None:
+            return False
+        pics = getattr(raw_mf, "pictures", None)
+        if pics:
+            return len(pics) > 0
+        tags = getattr(raw_mf, "tags", None)
+        if not tags:
+            return False
+        if "covr" in tags and tags.get("covr"):
+            return True
+        if "metadata_block_picture" in tags and tags.get("metadata_block_picture"):
+            return True
+        if "METADATA_BLOCK_PICTURE" in tags and tags.get("METADATA_BLOCK_PICTURE"):
+            return True
+        for key in tags.keys():
+            if str(key).startswith("APIC"):
+                return True
+        return False
+    except Exception:
+        return False
+    finally:
+        if raw_mf is not None:
+            del raw_mf
+
+
+def _analyze_with_essentia(path: Path) -> Dict[str, Any]:
+    """Optionale lokale Audio-Analyse (Key, Camelot, BPM, ReplayGain, Spektral-Cutoff-Heuristik) via Essentia."""
+    if not ESSENTIA_AVAILABLE or not path.exists():
+        return {}
+    try:
+        audio = es.MonoLoader(filename=str(path), sampleRate=44100)()
+        if len(audio) < 44100:
+            return {}
+        key, scale, _strength = es.KeyExtractor()(audio)
+        musical_key = f"{key} {'maj' if scale == 'major' else 'min'}" if key else "—"
+        camelot_key = _CAMELOT_MAP.get((key, scale), "—")
+        bpm_val = None
+        try:
+            bpm_raw, _beats, _conf, _est, _intervals = es.RhythmExtractor2013(method="multifeature")(audio)
+            if bpm_raw and 40 <= float(bpm_raw) <= 240:
+                bpm_val = int(round(float(bpm_raw)))
+        except Exception:
+            pass
+        replay_gain_db = None
+        try:
+            rg = float(es.ReplayGain()(audio))
+            replay_gain_db = round(rg, 2)
+        except Exception:
+            pass
+        spectral_cutoff_khz = None
+        spectral_warning = False
+        try:
+            # Einfache Spektral-RollOff-Heuristik fuer Fake-FLAC-Warnung (niemals Umsortierung!)
+            rolloff = es.RollOff(cutoff=0.985, sampleRate=44100)
+            spectrum = es.Spectrum()
+            window = es.Windowing(type="hann")
+            cutoffs: List[float] = []
+            step = 44100 * 5
+            for start in range(0, min(len(audio) - 4096, step * 10), step):
+                frame = audio[start : start + 4096]
+                spec = spectrum(window(frame))
+                cutoffs.append(float(rolloff(spec)))
+            if cutoffs:
+                avg_khz = round((sum(cutoffs) / len(cutoffs)) / 1000.0, 1)
+                spectral_cutoff_khz = avg_khz
+                if avg_khz <= 16.5:
+                    spectral_warning = True
+        except Exception:
+            pass
+        return {
+            "musicalKey": musical_key,
+            "camelotKey": camelot_key,
+            "bpm": bpm_val,
+            "replayGainDb": replay_gain_db,
+            "spectralCutoffKhz": spectral_cutoff_khz,
+            "spectralWarningOnly": spectral_warning,
+        }
+    except Exception:
+        return {}
+
+
 def read_tags_from_file(path: Path, ffprobe_tags: Dict[str, Any]) -> Dict[str, Any]:
     tags_lower: Dict[str, str] = {
         str(k).lower(): str(v).strip() for k, v in ffprobe_tags.items() if v is not None
@@ -769,7 +943,25 @@ def read_tags_from_file(path: Path, ffprobe_tags: Dict[str, Any]) -> Dict[str, A
         finally:
             if mf is not None:
                 del mf
+        if not has_cover:
+            has_cover = _detect_embedded_cover(path)
     return {"tags": tags_lower, "has_cover": has_cover}
+
+
+class _NamelessFileObj:
+    """Streaming file wrapper without .name so Mutagen inspects binary magic headers instead of a misleading extension."""
+
+    def __init__(self, fh: Any) -> None:
+        self._fh = fh
+
+    def read(self, n: int = -1) -> bytes:
+        return self._fh.read(n)
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._fh.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._fh.tell()
 
 
 def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -777,7 +969,7 @@ def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     Speicherschonende Codec- & Tag-Inspektion:
     - .m4a/.mp4 werden IMMER via ffprobe geprueft (ALAC vs. AAC & echte MP4-Videos sicher erkennen)
     - Alle uebrigen Audioformate (.flac, .mp3, .ogg, .opus, .wav, .aiff, .wma) laufen direkt
-      ueber Mutagen ohne Subprozess-Storm und ohne Cover-Blobs dauerhaft im RAM zu halten.
+      ueber Mutagen ohne Subprozess-Storm; der erkannte Container-Typ hat Vorrang vor der Dateiendung.
     """
     ext = path.suffix.lower()
     if ext in (".m4a", ".mp4") or MutagenFile is None:
@@ -788,9 +980,30 @@ def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         return probed, meta
 
     mf = None
+    raw_fh = None
     try:
-        mf = MutagenFile(str(path), easy=True)
+        try:
+            mf = MutagenFile(str(path), easy=True)
+        except Exception:
+            mf = None
         if mf is None or getattr(mf, "info", None) is None:
+            try:
+                raw_fh = open(path, "rb")
+                mf = MutagenFile(_NamelessFileObj(raw_fh), easy=True)
+            except Exception:
+                mf = None
+        if mf is None or getattr(mf, "info", None) is None:
+            probed = probe_media_file(path)
+            if probed.get("kind") != "audio":
+                return probed, {"tags": {}, "has_cover": False}
+            meta = read_tags_from_file(path, probed.get("tags") or {})
+            return probed, meta
+
+        cls_name = type(mf).__name__.lower()
+        # Falsch benannte MP4/M4A-Dateien immer ueber ffprobe pruefen (ALAC vs AAC / Video-Check)
+        if "mp4" in cls_name:
+            del mf
+            mf = None
             probed = probe_media_file(path)
             if probed.get("kind") != "audio":
                 return probed, {"tags": {}, "has_cover": False}
@@ -804,20 +1017,34 @@ def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         bit_depth_raw = getattr(info, "bits_per_sample", None)
         bit_depth = int(bit_depth_raw) if bit_depth_raw and int(bit_depth_raw) > 0 else None
 
-        cls_name = type(mf).__name__.lower()
-        if ext == ".flac" or "flac" in cls_name:
+        # Immer zuerst den echten Mutagen-Container/Codec pruefen, Dateiendung nur als Fallback
+        if "flac" in cls_name:
             mapped_codec = "flac"
-        elif ext == ".mp3" or "mp3" in cls_name:
+        elif "mp3" in cls_name or "mpeg" in cls_name:
             mapped_codec = "mp3"
-        elif ext == ".opus" or "opus" in cls_name:
+        elif "opus" in cls_name:
             mapped_codec = "opus"
-        elif ext in (".ogg", ".oga") or "vorbis" in cls_name:
+        elif "vorbis" in cls_name or "ogg" in cls_name:
             mapped_codec = "vorbis"
-        elif ext in (".aiff", ".aif") or "aiff" in cls_name:
+        elif "aiff" in cls_name:
             mapped_codec = "aiff"
-        elif ext == ".wma" or "asf" in cls_name:
+        elif "asf" in cls_name:
             mapped_codec = "wma"
-        elif ext == ".wav" or "wave" in cls_name:
+        elif "wave" in cls_name:
+            mapped_codec = "pcm_s24le" if (bit_depth or 16) >= 24 else "pcm_s16le"
+        elif ext == ".flac":
+            mapped_codec = "flac"
+        elif ext == ".mp3":
+            mapped_codec = "mp3"
+        elif ext == ".opus":
+            mapped_codec = "opus"
+        elif ext in (".ogg", ".oga"):
+            mapped_codec = "vorbis"
+        elif ext in (".aiff", ".aif"):
+            mapped_codec = "aiff"
+        elif ext == ".wma":
+            mapped_codec = "wma"
+        elif ext == ".wav":
             mapped_codec = "pcm_s24le" if (bit_depth or 16) >= 24 else "pcm_s16le"
         elif ext == ".alac":
             mapped_codec = "alac"
@@ -846,7 +1073,7 @@ def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
                 if val:
                     tags_lower[key] = str(val[0]).strip()
 
-        has_cover = bool(getattr(mf, "pictures", None))
+        has_cover = bool(getattr(mf, "pictures", None)) or _detect_embedded_cover(path)
         probed = {
             "kind": "audio",
             "codec": mapped_codec,
@@ -866,6 +1093,11 @@ def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     finally:
         if mf is not None:
             del mf
+        if raw_fh is not None:
+            try:
+                raw_fh.close()
+            except Exception:
+                pass
 
 
 def scan_music_directory(
@@ -1113,22 +1345,37 @@ def _compute_fpcalc(path: Path) -> Optional[Tuple[int, str]]:
         return None
 
 
-def _http_get_json(url: str, headers: Dict[str, str], timeout: int = 12) -> Optional[Dict[str, Any]]:
+def _http_get_json_status(
+    url: str, headers: Dict[str, str], timeout: int = 12
+) -> Tuple[Optional[Dict[str, Any]], int]:
+    """Liefert (json_dict | None, http_status_code; 0 bei Netzwerk-/Timeout-Fehler)."""
+    sess = _get_http_session()
     for attempt in range(3):
         try:
-            resp = _HTTP_SESSION.get(url, headers=headers, timeout=timeout)
+            resp = sess.get(url, headers=headers, timeout=timeout)
             if resp.status_code == 200:
-                return resp.json()
+                return resp.json(), 200
             if resp.status_code in (429, 503) and attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            return None
+            return None, resp.status_code
         except Exception:
             if attempt < 2:
                 time.sleep(0.6 * (attempt + 1))
                 continue
-            return None
-    return None
+            return None, 0
+    return None, 0
+
+
+def _http_get_json(url: str, headers: Dict[str, str], timeout: int = 12) -> Optional[Dict[str, Any]]:
+    data, _status = _http_get_json_status(url, headers, timeout=timeout)
+    return data
+
+
+def _http_head_url(url: str, timeout: int = 8) -> Tuple[int, str]:
+    sess = _get_http_session()
+    resp = sess.head(url, allow_redirects=True, timeout=timeout)
+    return resp.status_code, str(resp.url)
 
 
 _AUDIOBOOK_SEC_TYPES = {"audiobook", "audio drama", "spokenword", "interview", "broadcast"}
@@ -1429,26 +1676,27 @@ def _pick_best_acoustid_recording(
     return best_rec
 
 
-async def _recognize_with_shazam(full_path: Path) -> Optional[Dict[str, Any]]:
-    """Erkennt einen Song direkt ueber die Audio-Wellenform per ShazamIO (ohne API-Key)."""
+async def _recognize_with_shazam(full_path: Path) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Erkennt einen Song direkt ueber die Audio-Wellenform per ShazamIO (ohne API-Key).
+    Liefert ('match', data), ('not_found', None) oder ('error', None) — transiente Fehler werden nicht gecacht."""
     if not SHAZAMIO_AVAILABLE or _ShazamClient is None or not full_path.exists():
-        return None
+        return "error", None
     await shazam_limiter.acquire()
     try:
         shazam = _ShazamClient()
         rec_fn = getattr(shazam, "recognize", None) or getattr(shazam, "recognize_song", None)
         if rec_fn is None:
-            return None
+            return "error", None
         out = await asyncio.wait_for(rec_fn(str(full_path)), timeout=25)
         if not isinstance(out, dict):
-            return None
+            return "error", None
         trk = out.get("track")
         if not isinstance(trk, dict):
-            return None
+            return "not_found", None
         sh_title = str(trk.get("title") or "").strip()
         sh_artist = str(trk.get("subtitle") or "").strip()
         if not sh_title or not sh_artist:
-            return None
+            return "not_found", None
         sh_isrc = str(trk.get("isrc") or "").strip()
         sh_genre = str((trk.get("genres") or {}).get("primary") or "").strip()
         images = trk.get("images") or {}
@@ -1469,7 +1717,7 @@ async def _recognize_with_shazam(full_path: Path) -> Optional[Dict[str, Any]]:
                     m_yr = re.search(r"(19|20)\d{2}", mtext)
                     if m_yr:
                         sh_year = m_yr.group(0)
-        return {
+        return "match", {
             "artist": sh_artist,
             "title": sh_title,
             "album": sh_album,
@@ -1480,7 +1728,114 @@ async def _recognize_with_shazam(full_path: Path) -> Optional[Dict[str, Any]]:
             "shazamKey": str(trk.get("key") or ""),
         }
     except Exception:
+        return "error", None
+
+
+def _parse_discogs_duration(raw_dur: Any) -> int:
+    text = str(raw_dur or "").strip()
+    if not text or ":" not in text:
+        return 0
+    parts = text.split(":")
+    try:
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + int(parts[1])
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    except ValueError:
+        return 0
+    return 0
+
+
+def _score_discogs_candidate(
+    orig_artist: str,
+    orig_title: str,
+    orig_album: str,
+    orig_duration: int,
+    d_artist: str,
+    d_album: str,
+    tracklist: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[float, Optional[Dict[str, Any]]]:
+    """Streng verifizierte Bewertung fuer Discogs-Releases:
+    Prueft echte Kuenstler- und Album-/Tracklisten-Uebereinstimmung statt Blind-Matching."""
+    if _is_audiobook_or_spokenword([], d_artist, orig_title, d_album, orig_artist, orig_album):
+        return 0.0, None
+    artist_sim = max(
+        _token_similarity(orig_artist, d_artist),
+        _token_similarity(_clean_query_artist(orig_artist), _clean_query_artist(d_artist)),
+    )
+    if artist_sim < 0.65 and d_artist.lower() not in ("various", "various artists"):
+        return 0.0, None
+
+    if tracklist:
+        best_trk_score = 0.0
+        best_trk: Optional[Dict[str, Any]] = None
+        for idx, item in enumerate(tracklist, start=1):
+            if not isinstance(item, dict):
+                continue
+            cand_title = str(item.get("title") or "").strip()
+            if not cand_title:
+                continue
+            cand_dur = _parse_discogs_duration(item.get("duration"))
+            sc = _score_text_candidate(
+                orig_artist,
+                orig_title,
+                orig_duration,
+                d_artist if d_artist.lower() not in ("various", "various artists") else orig_artist,
+                cand_title,
+                cand_dur,
+                0.90,
+                cand_album=d_album,
+                orig_album=orig_album,
+            )
+            if orig_album and _token_similarity(orig_album, d_album) >= 0.70 and sc > 0:
+                sc = min(0.96, round(sc + 0.04, 2))
+            if sc > best_trk_score:
+                best_trk_score = sc
+                pos_str = str(item.get("position") or "").strip()
+                m_pos = re.search(r"\d+", pos_str)
+                best_trk = {
+                    "position": int(m_pos.group(0)) if m_pos else idx,
+                    "title": cand_title,
+                    "durationSec": cand_dur or orig_duration,
+                }
+        return best_trk_score, best_trk
+
+    # Ohne Trackliste: nur akzeptieren, wenn Album oder Single-Titel wirklich uebereinstimmt
+    album_sim = _token_similarity(orig_album, d_album) if orig_album else 0.0
+    title_vs_release_sim = max(
+        _token_similarity(orig_title, d_album),
+        _token_similarity(_clean_query_title(orig_title), _clean_query_title(d_album)),
+    )
+    best_rel_sim = max(album_sim, title_vs_release_sim)
+    if best_rel_sim < 0.65:
+        return 0.0, None
+    # Ohne verifizierte Trackliste niemals ueber 0.79 bewerten (kein ungeprueftes Auto-Tagging)
+    combined = min(0.79, round(0.45 * artist_sim + 0.45 * best_rel_sim, 2))
+    return combined, None
+
+
+async def _fetch_discogs_release_detail(release_id: Any) -> Optional[Dict[str, Any]]:
+    rid = str(release_id or "").strip()
+    if not rid or not DISCOGS_TOKEN:
         return None
+    cached = cache_get("discogs_rel", rid)
+    if cached is not None:
+        return cached
+    await discogs_limiter.acquire()
+    url = f"https://api.discogs.com/releases/{quote(rid)}"
+    data, status = await asyncio.to_thread(
+        _http_get_json_status,
+        url,
+        {
+            "User-Agent": MB_USER_AGENT,
+            "Authorization": f"Discogs token={DISCOGS_TOKEN}",
+        },
+    )
+    if data is not None:
+        cache_put("discogs_rel", rid, data)
+    elif status == 404:
+        cache_put("discogs_rel", rid, {})
+    return data
 
 
 async def _fetch_mb_recording_by_id(mb_recording_id: str) -> Optional[Dict[str, Any]]:
@@ -1693,8 +2048,11 @@ async def lookup_track_metadata(
         if sh_data is not None:
             cache_hit = True
         else:
-            sh_data = await _recognize_with_shazam(full_path)
-            cache_put("shazam", sh_key, sh_data or {})
+            sh_status, sh_data = await _recognize_with_shazam(full_path)
+            if sh_status == "match" and sh_data:
+                cache_put("shazam", sh_key, sh_data)
+            elif sh_status == "not_found":
+                cache_put("shazam", sh_key, {})
 
         if sh_data and sh_data.get("artist") and sh_data.get("title"):
             sh_artist = str(sh_data["artist"]).strip()
@@ -1770,7 +2128,8 @@ async def lookup_track_metadata(
             ).strip()
             or verified_artist
         )
-        if ac_list and ac_list[0].get("artist", {}).get("id"):
+        # Nur bei einzelnem eigenstaendigem Kuenstler/Band die MBID setzen (nicht bei Multi-Artist-Kollabs)
+        if len(ac_list) == 1 and ac_list[0].get("artist", {}).get("id"):
             mb_artist_id = ac_list[0]["artist"]["id"]
         mb_title = str(direct_mb_rec.get("title") or verified_title).strip()
         isrcs = direct_mb_rec.get("isrcs") or []
@@ -1875,7 +2234,7 @@ async def lookup_track_metadata(
                     or search_artist
                 )
                 rec_artist_id = (
-                    ac_list[0].get("artist", {}).get("id") if ac_list else None
+                    ac_list[0].get("artist", {}).get("id") if len(ac_list) == 1 else None
                 )
                 rec_title = str(rec.get("title") or search_title).strip()
                 rec_dur = int(round(float(rec.get("length") or 0) / 1000.0))
@@ -1984,31 +2343,51 @@ async def lookup_track_metadata(
                 cache_put("discogs", fb_cache_key, d_data)
 
         if d_data and d_data.get("results"):
-            best_d: Optional[Tuple[float, Dict[str, Any], str, str, str, str]] = None
-            for r_idx, r_item in enumerate((d_data.get("results") or [])[:5]):
+            best_d: Optional[Tuple[float, Dict[str, Any], str, str, str, str, str]] = None
+            for r_idx, r_item in enumerate((d_data.get("results") or [])[:3]):
                 d_title_full = str(r_item.get("title") or "")
                 d_artist, d_album = (
                     d_title_full.split(" - ", 1) if " - " in d_title_full else (fallback_artist, d_title_full)
                 )
                 d_artist = d_artist.strip() or fallback_artist
                 d_album = d_album.strip() or fallback_album
-                d_score = _score_text_candidate(
+                # Vorpruefung auf Kuenstler-Aehnlichkeit bevor Detail-Trackliste geholt wird
+                prelim_artist_sim = max(
+                    _token_similarity(fallback_artist, d_artist),
+                    _token_similarity(_clean_query_artist(fallback_artist), _clean_query_artist(d_artist)),
+                )
+                if prelim_artist_sim < 0.65 and d_artist.lower() not in ("various", "various artists"):
+                    continue
+                rel_detail = await _fetch_discogs_release_detail(r_item.get("id"))
+                d_tracklist_raw = (
+                    rel_detail.get("tracklist") if isinstance(rel_detail, dict) else None
+                )
+                d_score, matched_d_trk = _score_discogs_candidate(
                     fallback_artist,
                     fallback_title,
+                    fallback_album,
                     duration_sec_track,
                     d_artist,
-                    fallback_title,
-                    duration_sec_track,
-                    0.88,
-                    cand_album=d_album,
-                    orig_album=fallback_album,
+                    d_album,
+                    d_tracklist_raw if isinstance(d_tracklist_raw, list) else None,
                 )
                 if d_score < 0.65:
                     continue
-                d_year = str(r_item.get("year") or verified_year or "")
+                d_year = str(
+                    (rel_detail.get("year") if isinstance(rel_detail, dict) else None)
+                    or r_item.get("year")
+                    or verified_year
+                    or ""
+                )
                 d_formats = [str(f) for f in (r_item.get("format") or [])]
                 d_fmt_str = " · ".join(d_formats[:2]) if d_formats else "Digital Media"
                 d_is_comp = any("compilation" in f.lower() for f in d_formats) or d_artist.lower() == "various"
+                d_trk_title = matched_d_trk["title"] if matched_d_trk else fallback_title
+                d_trk_pos = matched_d_trk["position"] if matched_d_trk else track_pos
+                d_trk_dur = matched_d_trk["durationSec"] if matched_d_trk else duration_sec_track
+                d_track_count = (
+                    len(d_tracklist_raw) if isinstance(d_tracklist_raw, list) and d_tracklist_raw else 1
+                )
                 d_rel = {
                     "releaseId": f"discogs-{r_item.get('id') or r_idx}",
                     "title": d_album,
@@ -2016,23 +2395,31 @@ async def lookup_track_metadata(
                     "year": d_year,
                     "country": str(r_item.get("country") or "XW"),
                     "format": d_fmt_str,
-                    "trackCount": 1,
+                    "trackCount": d_track_count,
                     "isCompilation": d_is_comp,
                     "isRemixAlbum": "remix" in d_album.lower(),
                     "matchScore": d_score,
                     "tracklist": [
                         {
-                            "position": track_pos,
-                            "title": fallback_title,
-                            "durationSec": duration_sec_track,
+                            "position": d_trk_pos,
+                            "title": d_trk_title,
+                            "durationSec": d_trk_dur,
                         }
                     ],
                 }
                 available_releases.append(d_rel)
                 if best_d is None or d_score > best_d[0]:
-                    best_d = (d_score, d_rel, d_artist, d_album, d_year, str(r_item.get("cover_image") or ""))
+                    best_d = (
+                        d_score,
+                        d_rel,
+                        d_artist,
+                        d_trk_title,
+                        d_album,
+                        d_year,
+                        str(r_item.get("cover_image") or ""),
+                    )
             if best_d is not None:
-                d_score, d_rel, d_artist, d_album, d_year, cov_img = best_d
+                d_score, d_rel, d_artist, d_trk_title, d_album, d_year, cov_img = best_d
                 if cov_img and "spacer.gif" not in cov_img and not fallback_cover_url:
                     fallback_cover_url = cov_img
                     fallback_cover_source = "Discogs"
@@ -2041,11 +2428,13 @@ async def lookup_track_metadata(
                         "provider": "discogs",
                         "artist": d_artist,
                         "albumArtist": d_rel["albumArtist"],
-                        "title": fallback_title,
+                        "title": d_trk_title,
                         "album": d_album,
                         "year": d_year,
                         "confidence": d_score,
-                        "notes": "Verifizierter Discogs Katalog-Treffer",
+                        "notes": "Verifizierter Discogs Tracklisten-Treffer"
+                        if d_score >= 0.80
+                        else "Discogs Katalog-Vorschlag (Review)",
                     }
                 )
                 if matched_release is None and d_score >= threshold:
@@ -2169,36 +2558,44 @@ async def lookup_track_metadata(
     if cfg.get("embedCover", True):
         rel_id = str(matched_release.get("releaseId") or "") if matched_release else ""
         is_mb_uuid = bool(rel_id) and not rel_id.startswith(("discogs-", "deezer-", "acoustid-", "shazam-"))
+        max_cov = int(cfg.get("coverMaxSize", 1000) or 1000)
         if is_mb_uuid:
-            cached_cov = cache_get("cover", rel_id)
+            cached_cov = None if force_refresh else cache_get("cover", rel_id)
             if cached_cov is not None:
                 if cached_cov.get("url"):
                     cover_patch = {
                         **cover_patch,
                         "status": "fetched",
                         "source": "Cover Art Archive",
-                        "resolution": f"<= {cfg.get('coverMaxSize', 1000)} px",
+                        "resolution": f"<= {max_cov} px",
                         "imageUrl": cached_cov["url"],
                     }
             else:
-                caa_url = f"https://coverartarchive.org/release/{rel_id}/front-500"
-                try:
-                    head_res = await asyncio.to_thread(
-                        _HTTP_SESSION.head, caa_url, allow_redirects=True, timeout=8
-                    )
-                    if head_res.status_code == 200:
-                        cache_put("cover", rel_id, {"url": head_res.url})
-                        cover_patch = {
-                            **cover_patch,
-                            "status": "fetched",
-                            "source": "Cover Art Archive",
-                            "resolution": f"<= {cfg.get('coverMaxSize', 1000)} px",
-                            "imageUrl": head_res.url,
-                        }
-                    else:
-                        cache_put("cover", rel_id, {"url": None})
-                except Exception:
-                    pass
+                caa_variants = ["front-1200", "front-500"] if max_cov >= 1000 else ["front-500"]
+                resolved_caa_url: Optional[str] = None
+                had_404 = False
+                for variant in caa_variants:
+                    caa_url = f"https://coverartarchive.org/release/{rel_id}/{variant}"
+                    try:
+                        status_code, final_url = await asyncio.to_thread(_http_head_url, caa_url, 8)
+                        if status_code == 200:
+                            resolved_caa_url = final_url
+                            break
+                        if status_code == 404:
+                            had_404 = True
+                    except Exception:
+                        break
+                if resolved_caa_url:
+                    cache_put("cover", rel_id, {"url": resolved_caa_url})
+                    cover_patch = {
+                        **cover_patch,
+                        "status": "fetched",
+                        "source": "Cover Art Archive",
+                        "resolution": f"<= {max_cov} px",
+                        "imageUrl": resolved_caa_url,
+                    }
+                elif had_404:
+                    cache_put("cover", rel_id, {"url": None})
 
         if (
             fallback_cover_url
@@ -2208,7 +2605,7 @@ async def lookup_track_metadata(
                 **cover_patch,
                 "status": "fetched",
                 "source": fallback_cover_source,
-                "resolution": f"<= {cfg.get('coverMaxSize', 1000)} px",
+                "resolution": f"<= {max_cov} px",
                 "imageUrl": fallback_cover_url,
             }
 
@@ -2232,10 +2629,14 @@ async def lookup_track_metadata(
             lyr_url = f"https://lrclib.net/api/get?artist_name={quote(final_artist)}&track_name={quote(final_title)}"
             if final_album:
                 lyr_url += f"&album_name={quote(final_album)}"
-            lyr_data = await asyncio.to_thread(
-                _http_get_json, lyr_url, {"User-Agent": MB_USER_AGENT}
+            lyr_data, lyr_status = await asyncio.to_thread(
+                _http_get_json_status, lyr_url, {"User-Agent": MB_USER_AGENT}
             )
-            cache_put("lyrics", lyr_key, lyr_data or {})
+            # Nur echte Ergebnisse oder 404 cachen — niemals transiente Netzwerk-/5xx-Fehler!
+            if lyr_data is not None:
+                cache_put("lyrics", lyr_key, lyr_data)
+            elif lyr_status == 404:
+                cache_put("lyrics", lyr_key, {})
 
         if lyr_data:
             if lyr_data.get("instrumental"):
@@ -2260,6 +2661,11 @@ async def lookup_track_metadata(
                     "plainText": lyr_data["plainLyrics"],
                 }
 
+    # 5f. Optionale Essentia Audio-Analyse (Key, BPM, ReplayGain, Spektral-Heuristik)
+    essentia_patch: Dict[str, Any] = {}
+    if ESSENTIA_AVAILABLE and bool(cfg.get("enableEssentia", False)) and full_path.exists():
+        essentia_patch = await asyncio.to_thread(_analyze_with_essentia, full_path)
+
     updated = dict(track)
     updated["activeSource"] = active_source
     updated["sourceCandidates"] = candidates
@@ -2275,6 +2681,21 @@ async def lookup_track_metadata(
     updated["lyrics"] = lyrics_patch
     updated["lookupError"] = err_msg
     updated["status"] = "analyzed" if track.get("status") == "pending" else track.get("status", "analyzed")
+    if essentia_patch:
+        if essentia_patch.get("musicalKey") and updated.get("musicalKey") in ("", "—", None):
+            updated["musicalKey"] = essentia_patch["musicalKey"]
+        if essentia_patch.get("camelotKey") and updated.get("camelotKey") in ("", "—", None):
+            updated["camelotKey"] = essentia_patch["camelotKey"]
+        if essentia_patch.get("bpm") is not None and updated.get("bpm") is None:
+            updated["bpm"] = essentia_patch["bpm"]
+        if essentia_patch.get("replayGainDb") is not None:
+            updated["replayGainDb"] = essentia_patch["replayGainDb"]
+        if essentia_patch.get("spectralCutoffKhz") is not None:
+            updated["spectralCutoffKhz"] = essentia_patch["spectralCutoffKhz"]
+            updated["spectralWarningOnly"] = bool(
+                essentia_patch.get("spectralWarningOnly")
+                and str(updated.get("codec") or "").lower() in LOSSLESS_CODECS
+            )
 
     if best_cand and confidence >= threshold:
         changed_core = (
@@ -2306,6 +2727,65 @@ async def lookup_track_metadata(
 # ---------------------------------------------------------------------------
 # 6. Mutagen-Tagging (Modus 2) & Atomares Verschieben (Modus 3)
 # ---------------------------------------------------------------------------
+def _resize_and_convert_cover(
+    img_bytes: bytes, mime: str, max_size: int, force_jpeg: bool = False
+) -> Tuple[bytes, str]:
+    """Skaliert Cover-Artwork per Pillow auf max_size px und konvertiert optional nach JPEG."""
+    if PILImage is None or not img_bytes:
+        return img_bytes, mime
+    try:
+        with PILImage.open(io.BytesIO(img_bytes)) as im:
+            w, h = im.size
+            needs_resize = max_size > 0 and (w > max_size or h > max_size)
+            is_png = "png" in mime.lower() and not force_jpeg
+            if not needs_resize and not force_jpeg and mime.lower() in ("image/jpeg", "image/png"):
+                return img_bytes, mime
+            if needs_resize:
+                im.thumbnail((max_size, max_size), PILImage.Resampling.LANCZOS)
+            out = io.BytesIO()
+            if is_png:
+                im.save(out, format="PNG", optimize=True)
+                return out.getvalue(), "image/png"
+            rgb = im.convert("RGB") if im.mode not in ("RGB", "L") else im
+            rgb.save(out, format="JPEG", quality=90, optimize=True)
+            return out.getvalue(), "image/jpeg"
+    except Exception:
+        return img_bytes, mime
+
+
+def _format_key_tag(track: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+    fmt = str(cfg.get("keyFormat") or "both")
+    musical = str(track.get("musicalKey") or "").strip()
+    camelot = str(track.get("camelotKey") or "").strip()
+    if musical in ("—", "-"):
+        musical = ""
+    if camelot in ("—", "-"):
+        camelot = ""
+    if fmt == "camelot":
+        return camelot or musical
+    if fmt == "musical":
+        return musical or camelot
+    if camelot and musical and camelot.lower() != musical.lower():
+        return f"{camelot} · {musical}"
+    return camelot or musical
+
+
+def _embed_vorbis_picture(path: Path, img_bytes: bytes, mime: str) -> None:
+    """Bettet ein Front-Cover als METADATA_BLOCK_PICTURE in OGG/Opus ein."""
+    if MutagenFile is None or Picture is None:
+        return
+    mf = MutagenFile(str(path), easy=False)
+    if mf is None or mf.tags is None:
+        return
+    pic = Picture()
+    pic.data = img_bytes
+    pic.type = 3
+    pic.mime = mime
+    encoded = base64.b64encode(pic.write()).decode("ascii")
+    mf.tags["metadata_block_picture"] = [encoded]
+    mf.save()
+
+
 def write_tags_to_audio_file(
     full_path: Path,
     track: Dict[str, Any],
@@ -2344,11 +2824,16 @@ def write_tags_to_audio_file(
             except Exception:
                 pass
 
+    key_val = _format_key_tag(track, cfg)
+    bpm_val = str(track["bpm"]) if isinstance(track.get("bpm"), (int, float)) and track["bpm"] else ""
+
     if is_dj_remix:
         # DJ-Remix-Regel: Artist & Titel NIE ueberschreiben; nur leere Zusatzfelder ergaenzen
         if cfg.get("enrichRemixEmptyFields", True):
             _set_if_allowed("genre", str(track.get("genre") or ""), False)
             _set_if_allowed("date", str(track.get("year") or ""), False)
+            _set_if_allowed("bpm", bpm_val, False)
+            _set_if_allowed("initialkey", key_val, False)
     else:
         _set_if_allowed("artist", str(track.get("artist") or orig.get("artist") or ""), True)
         _set_if_allowed(
@@ -2361,6 +2846,19 @@ def write_tags_to_audio_file(
         _set_if_allowed("date", str(track.get("year") or ""), True)
         _set_if_allowed("tracknumber", str(track.get("trackNumber") or ""), True)
         _set_if_allowed("genre", str(track.get("genre") or ""), True)
+        _set_if_allowed("isrc", str(track.get("isrc") or ""), True)
+        if track.get("compilationFlag"):
+            _set_if_allowed("compilation", "1", True)
+        if bpm_val:
+            _set_if_allowed("bpm", bpm_val, True)
+        if key_val:
+            _set_if_allowed("initialkey", key_val, True)
+        if track.get("mbRecordingId"):
+            _set_if_allowed("musicbrainz_trackid", str(track["mbRecordingId"]), True)
+        if track.get("mbArtistId"):
+            _set_if_allowed("musicbrainz_artistid", str(track["mbArtistId"]), True)
+        if track.get("acoustidId"):
+            _set_if_allowed("acoustid_id", str(track["acoustidId"]), True)
 
     try:
         easy.save()
@@ -2370,33 +2868,38 @@ def write_tags_to_audio_file(
     # Cover Art einbetten (WAV nur wenn WAV_EMBED_MEDIA=true)
     cover = track.get("cover") or {}
     cover_url = cover.get("imageUrl")
+    has_existing_cover = bool(cover.get("embeddedBefore")) or _detect_embedded_cover(full_path)
     should_embed_cover = (
         cfg.get("embedCover", True)
         and cover_url
         and (not is_wav or cfg.get("wavEmbedMedia", False))
-        and (cfg.get("overwriteExistingCover", False) or not cover.get("embeddedBefore"))
+        and (cfg.get("overwriteExistingCover", False) or not has_existing_cover)
     )
     if should_embed_cover:
         try:
-            cached_img = cover_cache.get(cover_url) if cover_cache is not None else None
+            max_cov = int(cfg.get("coverMaxSize", 1000) or 1000)
+            cache_k = f"{cover_url}|{max_cov}"
+            cached_img = cover_cache.get(cache_k) if cover_cache is not None else None
             img_bytes: Optional[bytes] = None
             mime = "image/jpeg"
-            if cover_cache is not None and cover_url in cover_cache:
+            if cover_cache is not None and cache_k in cover_cache:
                 if cached_img is not None:
                     img_bytes, mime = cached_img
             else:
-                resp = _HTTP_SESSION.get(
+                resp = _get_http_session().get(
                     cover_url, headers={"User-Agent": MB_USER_AGENT}, timeout=12
                 )
                 if resp.status_code == 200 and resp.content:
-                    img_bytes = resp.content
-                    mime = resp.headers.get("content-type", "image/jpeg").split(";")[0]
+                    raw_mime = resp.headers.get("content-type", "image/jpeg").split(";")[0]
+                    img_bytes, mime = _resize_and_convert_cover(
+                        resp.content, raw_mime, max_cov, force_jpeg=False
+                    )
                     if cover_cache is not None:
                         if len(cover_cache) > 120:
                             cover_cache.clear()
-                        cover_cache[cover_url] = (img_bytes, mime)
+                        cover_cache[cache_k] = (img_bytes, mime)
                 elif cover_cache is not None:
-                    cover_cache[cover_url] = None
+                    cover_cache[cache_k] = None
 
             if img_bytes:
                 if ext == ".flac" and FLAC is not None and Picture is not None:
@@ -2408,24 +2911,35 @@ def write_tags_to_audio_file(
                     fl.clear_pictures()
                     fl.add_picture(pic)
                     fl.save()
-                elif ext == ".mp3" and ID3 is not None and APIC is not None:
-                    try:
-                        tags = ID3(str(full_path))
-                    except ID3NoHeaderError:
-                        tags = ID3()
-                    tags.delall("APIC")
-                    tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=img_bytes))
-                    tags.save(str(full_path))
+                elif ext in (".mp3", ".aiff", ".aif", ".wav") and ID3 is not None and APIC is not None:
+                    raw_mf = MutagenFile(str(full_path), easy=False)
+                    if raw_mf is not None:
+                        if raw_mf.tags is None:
+                            try:
+                                raw_mf.add_tags()
+                            except Exception:
+                                pass
+                        if raw_mf.tags is not None and hasattr(raw_mf.tags, "delall"):
+                            raw_mf.tags.delall("APIC")
+                            raw_mf.tags.add(
+                                APIC(encoding=3, mime=mime, type=3, desc="Cover", data=img_bytes)
+                            )
+                            raw_mf.save()
                 elif ext in (".m4a", ".mp4") and MP4 is not None and MP4Cover is not None:
                     mp4 = MP4(str(full_path))
                     fmt = MP4Cover.FORMAT_PNG if "png" in mime else MP4Cover.FORMAT_JPEG
                     mp4["covr"] = [MP4Cover(img_bytes, imageformat=fmt)]
                     mp4.save()
+                elif ext in (".ogg", ".oga", ".opus"):
+                    _embed_vorbis_picture(full_path, img_bytes, mime)
 
                 if cfg.get("saveFolderCoverJpg", True):
                     folder_cover = full_path.parent / "cover.jpg"
                     if not folder_cover.exists():
-                        folder_cover.write_bytes(img_bytes)
+                        jpg_bytes, _ = _resize_and_convert_cover(
+                            img_bytes, mime, max_cov, force_jpeg=True
+                        )
+                        folder_cover.write_bytes(jpg_bytes)
         except Exception:
             pass
 
@@ -2442,15 +2956,25 @@ def write_tags_to_audio_file(
                 pass
         if cfg.get("embedLyricsInFile", True) and (not is_wav or cfg.get("wavEmbedMedia", False)):
             try:
-                if ext == ".mp3" and ID3 is not None and USLT is not None:
-                    tags = ID3(str(full_path))
-                    tags.delall("USLT")
-                    tags.add(USLT(encoding=3, lang="eng", desc="", text=chosen_lyrics))
-                    tags.save(str(full_path))
-                elif ext == ".flac" and FLAC is not None:
-                    fl = FLAC(str(full_path))
-                    fl["LYRICS"] = [chosen_lyrics]
-                    fl.save()
+                if ext in (".mp3", ".aiff", ".aif", ".wav") and ID3 is not None and USLT is not None:
+                    raw_mf = MutagenFile(str(full_path), easy=False)
+                    if raw_mf is not None:
+                        if raw_mf.tags is None:
+                            try:
+                                raw_mf.add_tags()
+                            except Exception:
+                                pass
+                        if raw_mf.tags is not None and hasattr(raw_mf.tags, "delall"):
+                            raw_mf.tags.delall("USLT")
+                            raw_mf.tags.add(
+                                USLT(encoding=3, lang="eng", desc="", text=chosen_lyrics)
+                            )
+                            raw_mf.save()
+                elif ext in (".flac", ".ogg", ".oga", ".opus"):
+                    raw_mf = MutagenFile(str(full_path), easy=False)
+                    if raw_mf is not None and raw_mf.tags is not None:
+                        raw_mf.tags["LYRICS"] = [chosen_lyrics]
+                        raw_mf.save()
                 elif ext in (".m4a", ".mp4") and MP4 is not None:
                     mp4 = MP4(str(full_path))
                     mp4["\xa9lyr"] = [chosen_lyrics]
@@ -2459,6 +2983,40 @@ def write_tags_to_audio_file(
                 pass
 
     return {"tagged": True}
+
+
+def restore_original_tags_to_audio_file(full_path: Path, orig: Dict[str, Any]) -> bool:
+    """Stellt Original-Tags beim Rollback exakt wieder her — inkl. Loeschen urspruenglich leerer Felder."""
+    if MutagenFile is None or not full_path.exists():
+        return False
+    try:
+        easy = MutagenFile(str(full_path), easy=True)
+        if easy is None or easy.tags is None:
+            return False
+        mapping = {
+            "artist": str(orig.get("artist") or ""),
+            "albumartist": str(orig.get("albumArtist") or ""),
+            "title": str(orig.get("title") or ""),
+            "album": str(orig.get("album") or ""),
+            "date": str(orig.get("year") or ""),
+            "tracknumber": str(orig.get("trackNumber") or ""),
+            "genre": str(orig.get("genre") or ""),
+            "initialkey": str(orig.get("key") or ""),
+            "bpm": str(orig["bpm"]) if orig.get("bpm") is not None else "",
+            "compilation": "1" if orig.get("compilation") else "",
+        }
+        for key, val in mapping.items():
+            try:
+                if val:
+                    easy.tags[key] = [val]
+                elif key in easy.tags:
+                    del easy.tags[key]
+            except Exception:
+                pass
+        easy.save()
+        return True
+    except Exception:
+        return False
 
 
 _OS_JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini", ".picasa.ini"}
@@ -2502,6 +3060,10 @@ def remove_truly_empty_dirs(dirs_to_check: List[Path]) -> List[str]:
             try:
                 if not cur.exists() or not cur.is_dir():
                     break
+                # Ziel-Wurzelordner selbst niemals entfernen
+                rel_parts = cur.relative_to(MUSIC_DIR).parts
+                if len(rel_parts) == 1 and rel_parts[0].lower() in _TARGET_ROOT_DIRS:
+                    break
                 _clean_os_junk_in_dir(cur)
                 if not any(cur.iterdir()):
                     cur.rmdir()
@@ -2526,28 +3088,25 @@ _ORPHAN_CLEANUP_EXTS = {
     ".tiff",
     ".nfo",
     ".lrc",
-    ".txt",
     ".log",
     ".accurip",
     ".cue",
-    ".m3u",
-    ".m3u8",
-    ".pls",
-    ".xspf",
-    ".url",
     ".sfv",
     ".md5",
     ".ffp",
 }
 
 
-def cleanup_residual_source_dirs() -> Tuple[List[str], int, List[str]]:
-    """Entfernt Alt-Ordner ausserhalb der Zielwurzeln (Lossless/Lossy/_Review/_Duplikate/DJ-Remixes),
-    wenn darin KEINE Audio-, Video- oder sonstigen Benutzerdateien mehr liegen —
-    sondern nur noch leere Unterordner, OS-Muell oder verwaiste Begleitdateien
-    (z. B. album.nfo, artist.nfo, folder.jpg, cover.jpg, *.lrc, *.log, *.cue)."""
+def cleanup_residual_source_dirs(
+    allowed_orphan_dirs: Optional[Set[str]] = None,
+) -> Tuple[List[str], int, List[str]]:
+    """Entfernt leere Alt-Ordner ausserhalb der Zielwurzeln (Lossless/Lossy/_Review/_Duplikate/DJ-Remixes).
+    Verwaiste Begleitdateien (.nfo/.jpg/.lrc/.log/.cue) werden AUSSCHLIESSLICH in Ordnern entfernt,
+    aus denen Lydra nachweislich Audiodateien verschoben hat (allowed_orphan_dirs).
+    Fremde Ordner (z. B. /music/Playlists, /music/Covers, /music/Notizen) bleiben vollstaendig geschuetzt!"""
     if not _path_exists_safe(MUSIC_DIR):
         return [], 0, []
+    allowed_set: Set[str] = set(allowed_orphan_dirs or set())
     removed_dirs: List[str] = []
     removed_files = 0
     kept_dirs: List[str] = []
@@ -2572,14 +3131,18 @@ def cleanup_residual_source_dirs() -> Tuple[List[str], int, List[str]]:
             if any(c.is_dir() for c in remaining):
                 continue
 
-            # Pruefen, ob ALLE verbleibenden Dateien ausschliesslich verwaiste Begleit-/Metadaten sind
-            # (niemals Audio, niemals Video, niemals PDF/Archive/sonstige Benutzerdateien!)
-            if remaining and all(
-                c.is_file()
-                and c.suffix.lower() in _ORPHAN_CLEANUP_EXTS
-                and c.suffix.lower() not in AUDIO_EXTS
-                and c.suffix.lower() not in VIDEO_EXTS
-                for c in remaining
+            cur_rel = cur.relative_to(MUSIC_DIR).as_posix()
+            # Verwaiste Begleitdateien NUR in nachweislich geleerten Audio-Quellordnern entfernen!
+            if (
+                cur_rel in allowed_set
+                and remaining
+                and all(
+                    c.is_file()
+                    and c.suffix.lower() in _ORPHAN_CLEANUP_EXTS
+                    and c.suffix.lower() not in AUDIO_EXTS
+                    and c.suffix.lower() not in VIDEO_EXTS
+                    for c in remaining
+                )
             ):
                 for orphan in remaining:
                     try:
@@ -2595,7 +3158,7 @@ def cleanup_residual_source_dirs() -> Tuple[List[str], int, List[str]]:
             if not remaining:
                 try:
                     cur.rmdir()
-                    removed_dirs.append(cur.relative_to(MUSIC_DIR).as_posix())
+                    removed_dirs.append(cur_rel)
                 except OSError:
                     pass
 
@@ -2924,12 +3487,24 @@ async def _startup_background_pipeline() -> None:
         print(f"[Lydra] Startup-Hintergrundfehler: {exc}", flush=True)
 
 
+def _wait_if_paused_sync() -> None:
+    while not pause_event.is_set():
+        time.sleep(0.15)
+
+
+def _is_job_running() -> bool:
+    return bool(
+        (active_task and not active_task.done())
+        or queue_state.status in ("running", "paused")
+    )
+
+
 def _execute_tag_entries(
     items: List[Dict[str, Any]],
     cfg: Dict[str, Any],
     mode_name: str,
     progress_cb: Optional[Callable[[int, int, str, bool], None]] = None,
-) -> Tuple[int, int]:
+) -> Tuple[int, int, Set[str]]:
     journal = load_journal()
     if not journal.get("backupConfirmedAt"):
         raise HTTPException(
@@ -2951,8 +3526,13 @@ def _execute_tag_entries(
     for idx, item in enumerate(items):
         rel_path = item.get("sourceRelativePath")
         if not rel_path:
+            skipped_count += 1
             continue
-        full_path = safe_resolve_under_music(rel_path)
+        try:
+            full_path = safe_resolve_under_music(rel_path)
+        except HTTPException:
+            skipped_count += 1
+            continue
         if not full_path.exists():
             skipped_count += 1
             continue
@@ -2972,13 +3552,15 @@ def _execute_tag_entries(
     # Write-Ahead-Journal EINMAL vor der ersten Dateiaenderung mit allen Original-Tags schreiben
     journal["entries"] = entries
     journal["lastFsyncIso"] = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(JOURNAL_PATH, journal)
+    save_journal(journal)
 
     tagged_count = 0
+    succeeded_ids: Set[str] = set()
     total_ops = len(planned_ops)
     cover_cache: Dict[str, Optional[Tuple[bytes, str]]] = {}
 
     for idx, (entry, full_path, item) in enumerate(planned_ops):
+        _wait_if_paused_sync()
         res = write_tags_to_audio_file(
             full_path,
             item,
@@ -2990,6 +3572,8 @@ def _execute_tag_entries(
         if ok:
             entry["status"] = "done"
             tagged_count += 1
+            if item.get("id"):
+                succeeded_ids.add(str(item["id"]))
         else:
             entry["status"] = "failed"
             skipped_count += 1
@@ -3001,12 +3585,12 @@ def _execute_tag_entries(
 
         if (idx + 1) % 25 == 0 or (idx + 1) == total_ops:
             journal["lastFsyncIso"] = entry["timestampIso"]
-            atomic_write_json(JOURNAL_PATH, journal)
+            save_journal(journal)
 
     journal["state"] = "completed"
     journal["lastFsyncIso"] = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(JOURNAL_PATH, journal)
-    return tagged_count, skipped_count
+    save_journal(journal)
+    return tagged_count, skipped_count, succeeded_ids
 
 
 def _unique_non_overwriting_path(dst_p: Path) -> Path:
@@ -3023,14 +3607,62 @@ def _unique_non_overwriting_path(dst_p: Path) -> Path:
     return dst_p
 
 
+def _is_same_file_case_rename(src_p: Path, dst_p: Path) -> bool:
+    """Erkennt reine Gross-/Kleinschreibungs-Umbenennung derselben Datei auf Case-Insensitive-SMB-Mounts."""
+    if str(src_p) == str(dst_p):
+        return False
+    if not src_p.exists() or not dst_p.exists():
+        return False
+    try:
+        return os.path.samefile(src_p, dst_p)
+    except OSError:
+        return False
+
+
+def _atomic_move_file(src_p: Path, dst_p: Path) -> Path:
+    """Verschiebt atomar ohne Ueberschreiben; beherrscht Case-only-Renames auf SMB/CIFS."""
+    if _is_same_file_case_rename(src_p, dst_p):
+        tmp_p = src_p.with_name(f".lydra_rename_{int(time.time() * 1000)}_{src_p.name}")
+        os.replace(src_p, tmp_p)
+        dst_p.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp_p, dst_p)
+        return dst_p
+
+    final_dst = _unique_non_overwriting_path(dst_p)
+    final_dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src_p, final_dst)
+    except OSError:
+        shutil.move(str(src_p), str(final_dst))
+    return final_dst
+
+
 def _execute_move_entries(
     moves: List[Dict[str, Any]],
     companion_moves: List[Dict[str, Any]],
     cfg: Dict[str, Any],
     mode_name: str,
     progress_cb: Optional[Callable[[int, int, str, bool], None]] = None,
+    resume: bool = False,
 ) -> Tuple[int, List[str], Dict[str, str]]:
     journal = load_journal()
+    if not journal.get("backupConfirmedAt"):
+        raise HTTPException(
+            status_code=400,
+            detail="Backup-Bestaetigung erforderlich, bevor Modus 3 Dateien verschiebt.",
+        )
+
+    done_from_paths: Set[str] = set()
+    if resume:
+        for prev_e in journal.get("entries") or []:
+            if (
+                isinstance(prev_e, dict)
+                and prev_e.get("kind") in ("move_track", "move_companion")
+                and prev_e.get("status") == "done"
+                and prev_e.get("fromPath")
+            ):
+                done_from_paths.add(str(prev_e["fromPath"]))
+
     now_iso = datetime.now(timezone.utc).isoformat()
     journal["runId"] = f"run-{int(time.time())}"
     journal["mode"] = mode_name
@@ -3045,8 +3677,13 @@ def _execute_move_entries(
         dst_rel = mv.get("toPath")
         if not src_rel or not dst_rel or src_rel == dst_rel:
             continue
-        src_p = safe_resolve_under_music(src_rel)
-        dst_p = safe_resolve_under_music(dst_rel)
+        if resume and src_rel in done_from_paths:
+            continue
+        try:
+            src_p = safe_resolve_under_music(src_rel)
+            dst_p = safe_resolve_under_music(dst_rel)
+        except HTTPException:
+            continue
         entry = {
             "id": f"mv-{mv.get('trackId', len(entries))}-{int(time.time())}",
             "kind": "move_track",
@@ -3065,8 +3702,13 @@ def _execute_move_entries(
             dst_rel = cm.get("toPath")
             if not src_rel or not dst_rel or src_rel == dst_rel:
                 continue
-            src_p = safe_resolve_under_music(src_rel)
-            dst_p = safe_resolve_under_music(dst_rel)
+            if resume and src_rel in done_from_paths:
+                continue
+            try:
+                src_p = safe_resolve_under_music(src_rel)
+                dst_p = safe_resolve_under_music(dst_rel)
+            except HTTPException:
+                continue
             entry = {
                 "id": f"cmv-{cm.get('id', len(entries))}-{int(time.time())}",
                 "kind": "move_companion",
@@ -3081,7 +3723,7 @@ def _execute_move_entries(
     # Write-Ahead-Journal VOR dem ersten os.replace() schreiben
     journal["entries"] = entries
     journal["lastFsyncIso"] = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(JOURNAL_PATH, journal)
+    save_journal(journal)
 
     moved_count = 0
     total_ops = len(planned_ops)
@@ -3090,30 +3732,40 @@ def _execute_move_entries(
     actual_track_moves: Dict[str, str] = {}
 
     for idx, (entry, src_p, dst_p) in enumerate(planned_ops):
+        _wait_if_paused_sync()
         ok = False
         try:
             if not src_p.exists():
-                entry["status"] = "failed"
-            elif src_p.resolve() == dst_p.resolve():
+                if resume and dst_p.exists():
+                    entry["status"] = "done"
+                    ok = True
+                else:
+                    entry["status"] = "failed"
+            elif str(src_p.resolve()) == str(dst_p.resolve()):
                 entry["status"] = "done"
                 ok = True
             else:
-                final_dst = _unique_non_overwriting_path(dst_p)
-                final_dst.parent.mkdir(parents=True, exist_ok=True)
+                final_dst = _atomic_move_file(src_p, dst_p)
                 touched_source_dirs.append(src_p.parent)
-                src_to_dst_dirs.setdefault(src_p.parent, final_dst.parent)
-                try:
-                    os.replace(src_p, final_dst)
-                except OSError:
-                    shutil.move(str(src_p), str(final_dst))
+                if src_p.parent != MUSIC_DIR:
+                    src_to_dst_dirs.setdefault(src_p.parent, final_dst.parent)
 
-                # Zugehoerige .lrc-Sidecar-Datei aus Modus 2 direkt mitverschieben
+                # Zugehoerige .lrc-Sidecar-Datei aus Modus 2 direkt mitverschieben + journalisieren
                 if entry.get("kind") == "move_track":
                     src_lrc = src_p.with_suffix(".lrc")
                     if src_lrc.exists() and src_lrc.is_file():
-                        dst_lrc = _unique_non_overwriting_path(final_dst.with_suffix(".lrc"))
                         try:
-                            os.replace(src_lrc, dst_lrc)
+                            dst_lrc = _atomic_move_file(src_lrc, final_dst.with_suffix(".lrc"))
+                            entries.append(
+                                {
+                                    "id": f"lrc-{entry.get('trackId', idx)}-{int(time.time())}",
+                                    "kind": "move_companion",
+                                    "fromPath": src_lrc.relative_to(MUSIC_DIR).as_posix(),
+                                    "toPath": dst_lrc.relative_to(MUSIC_DIR).as_posix(),
+                                    "status": "done",
+                                    "timestampIso": datetime.now(timezone.utc).isoformat(),
+                                }
+                            )
                         except OSError:
                             pass
 
@@ -3133,11 +3785,11 @@ def _execute_move_entries(
 
         if (idx + 1) % 25 == 0 or (idx + 1) == total_ops:
             journal["lastFsyncIso"] = datetime.now(timezone.utc).isoformat()
-            atomic_write_json(JOURNAL_PATH, journal)
+            save_journal(journal)
 
-    # Von Modus 2 erzeugte cover.jpg-Dateien in den Zielordner uebernehmen (oder verwaiste Duplikate bereinigen)
+    # Von Modus 2 erzeugte cover.jpg-Dateien in den Zielordner uebernehmen + journalisieren
     for src_dir_p, dst_dir_p in src_to_dst_dirs.items():
-        if not src_dir_p.exists() or not src_dir_p.is_dir():
+        if src_dir_p == MUSIC_DIR or not src_dir_p.exists() or not src_dir_p.is_dir():
             continue
         src_cover = src_dir_p / "cover.jpg"
         if not src_cover.exists() or not src_cover.is_file():
@@ -3159,32 +3811,50 @@ def _execute_move_entries(
             try:
                 dst_dir_p.mkdir(parents=True, exist_ok=True)
                 os.replace(src_cover, dst_cover)
+                entries.append(
+                    {
+                        "id": f"cov-{int(time.time())}-{len(entries)}",
+                        "kind": "move_companion",
+                        "fromPath": src_cover.relative_to(MUSIC_DIR).as_posix(),
+                        "toPath": dst_cover.relative_to(MUSIC_DIR).as_posix(),
+                        "status": "done",
+                        "timestampIso": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
                 continue
             except OSError:
                 pass
-        # Nur wenn im Quellordner sonst keine echten Dateien mehr liegen, verwaistes cover.jpg entfernen
+
+    # Nachweislich geleerte Quellordner im Journal festhalten (nur dort duerfen Orphan-Reste entfernt werden)
+    touched_rels: Set[str] = set()
+    for p in touched_source_dirs:
         try:
-            _clean_os_junk_in_dir(src_dir_p)
-            others = [c for c in src_dir_p.iterdir() if c != src_cover]
-            if not others:
-                src_cover.unlink()
-        except OSError:
+            rel = p.resolve().relative_to(MUSIC_DIR).as_posix()
+            if rel and rel != ".":
+                touched_rels.add(rel)
+        except ValueError:
             pass
+    prev_moved_dirs = set(journal.get("movedSourceDirs") or [])
+    all_allowed_orphan_dirs = prev_moved_dirs | touched_rels
+    journal["movedSourceDirs"] = sorted(all_allowed_orphan_dirs)
 
     removed_dirs: List[str] = []
     if cfg.get("cleanupEmptyDirs", True):
         if touched_source_dirs:
             removed_dirs.extend(remove_truly_empty_dirs(touched_source_dirs))
-        residual_dirs, _residual_files, _kept = cleanup_residual_source_dirs()
+        residual_dirs, _residual_files, _kept = cleanup_residual_source_dirs(
+            allowed_orphan_dirs=all_allowed_orphan_dirs
+        )
         removed_dirs.extend(residual_dirs)
         removed_dirs = list(dict.fromkeys(removed_dirs))
         journal["removedEmptyDirs"] = list(
             dict.fromkeys((journal.get("removedEmptyDirs") or []) + removed_dirs)
         )
 
+    journal["entries"] = entries
     journal["state"] = "completed"
     journal["lastFsyncIso"] = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(JOURNAL_PATH, journal)
+    save_journal(journal)
     return moved_count, removed_dirs, actual_track_moves
 
 
@@ -3229,18 +3899,6 @@ class ModeRetagAudioIdRequest(BaseModel):
     useAudioId: bool = True
 
 
-@app.on_event("startup")
-async def on_startup() -> None:
-    global active_task
-    init_cache_db()
-    static_ok = (STATIC_DIR / "index.html").is_file()
-    print(
-        f"[Lydra] Bereit auf Port 7070 | Web-UI={static_ok} | MUSIC_DIR={MUSIC_DIR} (exists={_path_exists_safe(MUSIC_DIR)}) | AUTO_ANALYZE_ON_START={AUTO_ANALYZE_ON_START}",
-        flush=True,
-    )
-    active_task = asyncio.create_task(_startup_background_pipeline())
-
-
 @app.get("/api/health")
 async def api_health() -> Dict[str, Any]:
     journal = load_journal()
@@ -3269,20 +3927,26 @@ async def api_queue_status() -> Dict[str, Any]:
 @app.post("/api/queue/pause")
 async def api_queue_pause() -> Dict[str, Any]:
     pause_event.clear()
-    queue_state.status = "paused"
+    if queue_state.status == "running":
+        queue_state.status = "paused"
     return asdict(queue_state)
 
 
 @app.post("/api/queue/resume")
 async def api_queue_resume() -> Dict[str, Any]:
     pause_event.set()
-    if queue_state.activeMode:
+    if queue_state.activeMode and queue_state.status == "paused":
         queue_state.status = "running"
     return asdict(queue_state)
 
 
 @app.post("/api/rescan")
 async def api_rescan() -> Dict[str, Any]:
+    if _is_job_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Eine Hintergrund-Aufgabe laeuft bereits — bitte warten oder pausieren.",
+        )
     state = await asyncio.to_thread(ensure_state_loaded, True, _update_scan_progress)
     return {"rescanned": True, "trackCount": len(state.get("tracks") or [])}
 
@@ -3316,7 +3980,16 @@ def _summarize_kept_dir_reason(dir_name: str) -> str:
 
 @app.post("/api/cleanup-empty")
 async def api_cleanup_empty() -> Dict[str, Any]:
-    removed_dirs, removed_files, kept_dirs = await asyncio.to_thread(cleanup_residual_source_dirs)
+    if _is_job_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Aufraeumen waehrend laufender Hintergrund-Aufgabe nicht erlaubt.",
+        )
+    journal = load_journal()
+    allowed_orphan_dirs = set(journal.get("movedSourceDirs") or [])
+    removed_dirs, removed_files, kept_dirs = await asyncio.to_thread(
+        cleanup_residual_source_dirs, allowed_orphan_dirs
+    )
     kept_reasons = await asyncio.to_thread(
         lambda: [_summarize_kept_dir_reason(d) for d in kept_dirs[:8]]
     )
@@ -3337,7 +4010,7 @@ def api_confirm_backup(req: BackupConfirmRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Backup-Bestaetigung erforderlich.")
     journal = load_journal()
     journal["backupConfirmedAt"] = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(JOURNAL_PATH, journal)
+    save_journal(journal)
     return {"confirmed": True, "backupConfirmedAt": journal["backupConfirmedAt"]}
 
 
@@ -3399,28 +4072,41 @@ async def api_get_track_detail(track_id: str) -> Dict[str, Any]:
 
 @app.post("/api/mode/analyze")
 async def api_mode_analyze(req: ModeAnalyzeRequest) -> Dict[str, Any]:
-    global active_task
-    if active_task and not active_task.done():
+    global active_task, queue_state
+    if _is_job_running():
         return {"started": False, "reason": "Analyse laeuft bereits", "queue": asdict(queue_state)}
     pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="analyze",
+        status="running",
+        processedCount=req.resumeFrom,
+        totalCount=0,
+        currentTrackLabel="Starte Modus 1 (Read-Only Analyse) …",
+        checkpointIndex=req.resumeFrom,
+    )
     active_task = asyncio.create_task(_run_analyze_job(req.resumeFrom, req.config))
-    return {"started": True, "mode": "analyze"}
+    return {"started": True, "mode": "analyze", "queue": asdict(queue_state)}
 
 
 @app.post("/api/mode/retry-failed")
 async def api_mode_retry_failed(req: ModeRetryFailedRequest) -> Dict[str, Any]:
-    global active_task
-    if active_task and not active_task.done():
+    global active_task, queue_state
+    if _is_job_running():
         return {
             "started": False,
             "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
             "queue": asdict(queue_state),
         }
     pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="retry_failed",
+        status="running",
+        currentTrackLabel="Starte MusicBrainz-Nachpruefung …",
+    )
     active_task = asyncio.create_task(
         _run_retry_failed_job(req.trackIds, req.includeUnmatched, req.config)
     )
-    return {"started": True, "mode": "retry_failed"}
+    return {"started": True, "mode": "retry_failed", "queue": asdict(queue_state)}
 
 
 async def _run_retag_audio_id_job(
@@ -3550,14 +4236,19 @@ async def _run_retag_audio_id_job(
 
 @app.post("/api/mode/retag-audio-id")
 async def api_mode_retag_audio_id(req: ModeRetagAudioIdRequest) -> Dict[str, Any]:
-    global active_task
-    if active_task and not active_task.done():
+    global active_task, queue_state
+    if _is_job_running():
         return {
             "started": False,
             "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
             "queue": asdict(queue_state),
         }
     pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="retag_audio_id",
+        status="running",
+        currentTrackLabel="Starte Musik-ID Erkennung …",
+    )
     active_task = asyncio.create_task(
         _run_retag_audio_id_job(req.scope, req.trackIds, req.useAudioId, req.config)
     )
@@ -3566,6 +4257,7 @@ async def api_mode_retag_audio_id(req: ModeRetagAudioIdRequest) -> Dict[str, Any
         "mode": "retag_audio_id",
         "acoustidActive": bool(ACOUSTID_API_KEY),
         "shazamioActive": SHAZAMIO_AVAILABLE,
+        "queue": asdict(queue_state),
     }
 
 
@@ -3634,16 +4326,40 @@ async def _run_tag_job(
             if done % 50 == 0 or done == tot:
                 print(f"[Lydra] Modus 2 (Taggen): {done}/{tot} Tracks.", flush=True)
 
-        tagged, skipped = await asyncio.to_thread(
+        tagged, skipped, succeeded_ids = await asyncio.to_thread(
             _execute_tag_entries, target_tracks, cfg, "tag", _on_tag_progress
         )
 
         state = await asyncio.to_thread(ensure_state_loaded, False)
         persisted_tracks = state.get("tracks") or []
         now_iso = datetime.now(timezone.utc).isoformat()
-        tagged_ids = {t.get("id") for t in target_tracks}
+        incoming_by_id = {
+            str(item.get("id") or ""): item
+            for item in target_tracks
+            if isinstance(item, dict) and item.get("id")
+        }
         for t in persisted_tracks:
-            if t.get("id") in tagged_ids:
+            tid = str(t.get("id") or "")
+            if tid in succeeded_ids:
+                inc = incoming_by_id.get(tid)
+                if inc:
+                    for fld in (
+                        "artist",
+                        "albumArtist",
+                        "title",
+                        "album",
+                        "year",
+                        "trackNumber",
+                        "genre",
+                        "isrc",
+                        "compilationFlag",
+                        "lyrics",
+                        "cover",
+                        "manualAssignment",
+                        "manualReleaseId",
+                    ):
+                        if inc.get(fld) is not None:
+                            t[fld] = inc[fld]
                 t["status"] = "tagged"
                 t["taggedAt"] = now_iso
         state["mode1Completed"] = True
@@ -3668,8 +4384,8 @@ async def _run_tag_job(
 
 @app.post("/api/mode/tag")
 async def api_mode_tag(req: ModeTagRequest) -> Dict[str, Any]:
-    global active_task
-    if active_task and not active_task.done():
+    global active_task, queue_state
+    if _is_job_running():
         return {
             "started": False,
             "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
@@ -3691,14 +4407,21 @@ async def api_mode_tag(req: ModeTagRequest) -> Dict[str, Any]:
         else persisted_tracks
     )
     pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="tag",
+        status="running",
+        totalCount=len(target_tracks),
+        currentTrackLabel="Starte Modus 2 (Taggen) …",
+    )
     active_task = asyncio.create_task(_run_tag_job(target_tracks, cfg))
-    return {"started": True, "mode": "tag", "total": len(target_tracks)}
+    return {"started": True, "mode": "tag", "total": len(target_tracks), "queue": asdict(queue_state)}
 
 
 async def _run_move_job(
     moves: List[Dict[str, Any]],
     companion_moves: List[Dict[str, Any]],
     cfg: Dict[str, Any],
+    resume: bool = False,
 ) -> None:
     global queue_state
     try:
@@ -3740,7 +4463,7 @@ async def _run_move_job(
                 print(f"[Lydra] Modus 3 (Verschieben): {done}/{tot} Dateien.", flush=True)
 
         moved, removed_dirs, actual_track_moves = await asyncio.to_thread(
-            _execute_move_entries, moves, companion_moves, cfg, "move", _on_move_progress
+            _execute_move_entries, moves, companion_moves, cfg, "move", _on_move_progress, resume
         )
 
         # Pfade direkt im gespeicherten Zustand aktualisieren (kein 2-Minuten-ffprobe-Rescan noetig)
@@ -3778,17 +4501,31 @@ async def _run_move_job(
 
 @app.post("/api/mode/move")
 async def api_mode_move(req: ModeMoveRequest) -> Dict[str, Any]:
-    global active_task
-    if active_task and not active_task.done():
+    global active_task, queue_state
+    if _is_job_running():
         return {
             "started": False,
             "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
             "queue": asdict(queue_state),
         }
+    journal = load_journal()
+    if not journal.get("backupConfirmedAt"):
+        raise HTTPException(
+            status_code=400,
+            detail="Backup-Bestaetigung erforderlich, bevor Modus 3 Dateien verschiebt.",
+        )
     cfg = {**build_server_config(), **(req.config or {})}
     pause_event.set()
-    active_task = asyncio.create_task(_run_move_job(req.moves, req.companionMoves, cfg))
-    return {"started": True, "mode": "move", "total": len(req.moves)}
+    queue_state = QueueStatus(
+        activeMode="move",
+        status="running",
+        totalCount=len(req.moves),
+        currentTrackLabel="Starte Modus 3 (Verschieben) …",
+    )
+    active_task = asyncio.create_task(
+        _run_move_job(req.moves, req.companionMoves, cfg, resume=req.resume)
+    )
+    return {"started": True, "mode": "move", "total": len(req.moves), "queue": asdict(queue_state)}
 
 
 async def _run_rerun_job(
@@ -3819,7 +4556,7 @@ async def _run_rerun_job(
             if not ok:
                 queue_state.errorCount += 1
 
-        tagged, skipped = await asyncio.to_thread(
+        tagged, skipped, succeeded_ids = await asyncio.to_thread(
             _execute_tag_entries, merged_tracks, cfg, "rerun", _on_tag_p
         )
 
@@ -3844,10 +4581,24 @@ async def _run_rerun_job(
         for t in state.get("tracks") or []:
             tid = str(t.get("id") or "")
             inc = incoming_by_id.get(tid)
-            if inc:
-                for field in ("artist", "albumArtist", "title", "album", "year", "trackNumber", "genre"):
-                    if inc.get(field) is not None:
-                        t[field] = inc[field]
+            if inc and tid in succeeded_ids:
+                for fld in (
+                    "artist",
+                    "albumArtist",
+                    "title",
+                    "album",
+                    "year",
+                    "trackNumber",
+                    "genre",
+                    "isrc",
+                    "compilationFlag",
+                    "lyrics",
+                    "cover",
+                    "manualAssignment",
+                    "manualReleaseId",
+                ):
+                    if inc.get(fld) is not None:
+                        t[fld] = inc[fld]
                 t["taggedAt"] = now_iso
                 t["pendingReRunTagAndMove"] = False
                 if t.get("status") != "moved":
@@ -3882,8 +4633,8 @@ async def _run_rerun_job(
 
 @app.post("/api/mode/rerun")
 async def api_mode_rerun(req: ModeRerunRequest) -> Dict[str, Any]:
-    global active_task
-    if active_task and not active_task.done():
+    global active_task, queue_state
+    if _is_job_running():
         return {
             "started": False,
             "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
@@ -3899,66 +4650,135 @@ async def api_mode_rerun(req: ModeRerunRequest) -> Dict[str, Any]:
     existing = await asyncio.to_thread(load_persisted_state) or {}
     merged_tracks = _merge_persisted_lyrics(req.tracks, existing.get("tracks") or [])
     pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="rerun",
+        status="running",
+        totalCount=len(merged_tracks) + len(req.moves),
+        currentTrackLabel="Starte gezielten Re-Run (Modus 2 + 3) …",
+    )
     active_task = asyncio.create_task(_run_rerun_job(merged_tracks, req.moves, cfg))
-    return {"started": True, "mode": "rerun", "total": len(merged_tracks) + len(req.moves)}
+    return {
+        "started": True,
+        "mode": "rerun",
+        "total": len(merged_tracks) + len(req.moves),
+        "queue": asdict(queue_state),
+    }
 
 
 @app.post("/api/cache/clear")
 def api_clear_cache() -> Dict[str, Any]:
-    with sqlite3.connect(CACHE_DB_PATH) as conn:
+    if _is_job_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Cache kann waehrend laufender Hintergrund-Aufgabe nicht geleert werden.",
+        )
+    with sqlite3.connect(CACHE_DB_PATH, timeout=10.0) as conn:
         conn.execute("DELETE FROM lookup_cache")
         conn.execute("DELETE FROM job_checkpoints")
         conn.commit()
     return {"cleared": True}
 
 
-@app.post("/api/rollback")
-def api_rollback() -> Dict[str, Any]:
+def _execute_rollback_sync() -> Tuple[int, int, int]:
     journal = load_journal()
     entries = list(reversed(journal.get("entries", [])))
-    restored = 0
+    restored_moves = 0
+    restored_tags = 0
+    failed = 0
+    restored_track_paths: Dict[str, str] = {}
+    restored_track_tags: Dict[str, Dict[str, Any]] = {}
+
     for entry in entries:
         if entry.get("status") != "done":
             continue
-        to_path = safe_resolve_under_music(entry["toPath"])
-        from_path = safe_resolve_under_music(entry["fromPath"])
-        if (
-            entry.get("kind") in ("move_track", "move_companion")
-            and to_path.exists()
-            and not from_path.exists()
-        ):
-            from_path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(to_path, from_path)
-            restored += 1
-        elif entry.get("kind") == "tag_track" and from_path.exists():
-            orig = entry.get("originalTagsSnapshot") or {}
-            if orig:
-                write_tags_to_audio_file(
-                    from_path,
-                    {
-                        "artist": orig.get("artist", ""),
-                        "albumArtist": orig.get("albumArtist", ""),
-                        "title": orig.get("title", ""),
-                        "album": orig.get("album", ""),
-                        "year": orig.get("year", ""),
-                        "trackNumber": orig.get("trackNumber", ""),
-                        "genre": orig.get("genre", ""),
-                        "originalTags": orig,
-                    },
-                    build_server_config(),
-                    is_dj_remix=False,
-                )
-                restored += 1
-        entry["status"] = "rolled_back"
+        try:
+            to_path = safe_resolve_under_music(entry["toPath"])
+            from_path = safe_resolve_under_music(entry["fromPath"])
+        except Exception:
+            failed += 1
+            continue
+
+        kind = entry.get("kind")
+        did_restore = False
+        try:
+            if kind in ("move_track", "move_companion"):
+                if to_path.exists() and (not from_path.exists() or _is_same_file_case_rename(to_path, from_path)):
+                    from_path.parent.mkdir(parents=True, exist_ok=True)
+                    _atomic_move_file(to_path, from_path)
+                    did_restore = True
+                    restored_moves += 1
+                    if kind == "move_track" and entry.get("trackId"):
+                        restored_track_paths[str(entry["trackId"])] = str(entry["fromPath"])
+            elif kind in ("tag_track", "tag") and from_path.exists():
+                orig = entry.get("originalTagsSnapshot") or {}
+                if restore_original_tags_to_audio_file(from_path, orig):
+                    did_restore = True
+                    restored_tags += 1
+                    if entry.get("trackId"):
+                        restored_track_tags[str(entry["trackId"])] = orig
+        except Exception:
+            failed += 1
+            continue
+
+        if did_restore:
+            entry["status"] = "rolled_back"
+
     journal["state"] = "rolled_back"
     journal["lastFsyncIso"] = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(JOURNAL_PATH, journal)
-    ensure_state_loaded(force_rescan=True)
-    return {"rolledBack": True, "restored": restored}
+    save_journal(journal)
+
+    # Zustand direkt und schnell ohne minutenlangen Voll-Rescan aktualisieren
+    state = load_persisted_state()
+    if state and isinstance(state.get("tracks"), list):
+        for t in state["tracks"]:
+            tid = str(t.get("id") or "")
+            if tid in restored_track_paths:
+                orig_rel = restored_track_paths[tid]
+                t["sourceRelativePath"] = orig_rel
+                t["movedToPath"] = None
+                t["fileName"] = Path(orig_rel).name
+                parent_str = Path(orig_rel).parent.as_posix()
+                t["sourceDir"] = "" if parent_str == "." else parent_str
+                t["status"] = "analyzed"
+            if tid in restored_track_tags:
+                orig = restored_track_tags[tid]
+                t["artist"] = str(orig.get("artist") or "Unbekannter Kuenstler")
+                t["albumArtist"] = str(orig.get("albumArtist") or t["artist"])
+                t["title"] = str(orig.get("title") or Path(t["fileName"]).stem)
+                t["album"] = str(orig.get("album") or "")
+                t["year"] = str(orig.get("year") or "")
+                t["trackNumber"] = str(orig.get("trackNumber") or "")
+                t["genre"] = str(orig.get("genre") or "")
+                t["taggedAt"] = None
+                if t.get("status") == "tagged":
+                    t["status"] = "analyzed"
+        state["mode2Completed"] = False
+        state["mode3Completed"] = False
+        save_persisted_state(state)
+
+    return restored_moves, restored_tags, failed
+
+
+@app.post("/api/rollback")
+async def api_rollback() -> Dict[str, Any]:
+    if _is_job_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Rollback waehrend laufender Hintergrund-Aufgabe nicht moeglich.",
+        )
+    restored_moves, restored_tags, failed = await asyncio.to_thread(_execute_rollback_sync)
+    return {
+        "rolledBack": True,
+        "restored": restored_moves + restored_tags,
+        "restoredMoves": restored_moves,
+        "restoredTags": restored_tags,
+        "failed": failed,
+        "failedCount": failed,
+    }
 
 
 # Statisches React-Dashboard direkt aus FastAPI ausliefern
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
 if STATIC_DIR.exists():
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.exists():
@@ -3968,9 +4788,15 @@ if STATIC_DIR.exists():
     async def serve_spa(full_path: str) -> FileResponse:
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
-        candidate = STATIC_DIR / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
+        if full_path:
+            cleaned = full_path.lstrip("/\\")
+            candidate = (STATIC_DIR / cleaned).resolve()
+            try:
+                candidate.relative_to(STATIC_DIR)
+            except ValueError:
+                raise HTTPException(status_code=404, detail="Not found")
+            if candidate.is_file():
+                return FileResponse(candidate)
         return FileResponse(
             STATIC_DIR / "index.html",
             headers={"Cache-Control": "no-store, no-cache, must-revalidate"},

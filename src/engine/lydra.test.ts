@@ -25,7 +25,7 @@ import {
   mapParsedCodec,
 } from './localFolderScanner';
 import { normalizeBackendState } from './apiClient';
-import { AlbumReleaseCandidate, AudioTrack, DEFAULT_CONFIG } from '../types/tonarchiv';
+import { AlbumReleaseCandidate, AudioTrack, DEFAULT_CONFIG } from '../types/lydra';
 
 // Minimal isolated factory strictly for unit tests (never imported by production code)
 function makeTrack(overrides: Partial<AudioTrack> & { id: string }): AudioTrack {
@@ -284,7 +284,7 @@ test('Album-aware duplicates separate true duplicates (_Duplikate) from cross-al
     }),
   ];
 
-  const res = evaluateLibraryPlan(
+  const resPending = evaluateLibraryPlan(
     tracks,
     [],
     [],
@@ -293,17 +293,39 @@ test('Album-aware duplicates separate true duplicates (_Duplikate) from cross-al
     { decisions: {}, selectedOriginals: {} }
   );
 
-  assert.equal(res.trackPlans.get('t-bravo')?.isDuplicateToMove, false);
+  assert.equal(resPending.trackPlans.get('t-bravo')?.isDuplicateToMove, false);
   assert.ok(
-    res.trackPlans.get('t-bravo')?.targetRelativePath.startsWith('Lossy/Various Artists/2024 - Bravo Hits 124/')
+    resPending.trackPlans
+      .get('t-bravo')
+      ?.targetRelativePath.startsWith('Lossy/Various Artists/2024 - Bravo Hits 124/')
   );
 
-  const crossNotices = res.duplicateGroups.filter((g) => g.scope === 'cross_album_notice');
+  const crossNotices = resPending.duplicateGroups.filter((g) => g.scope === 'cross_album_notice');
   assert.equal(crossNotices.length, 1);
   assert.ok(crossNotices[0].crossAlbumNote?.includes('Auch auf Album'));
 
-  assert.equal(res.trackPlans.get('t-lo-same')?.isDuplicateToMove, true);
-  assert.equal(res.trackPlans.get('t-loose')?.isDuplicateToMove, true);
+  // Unconfirmed (pending) duplicates are flagged via duplicateGroupId but NEVER auto-moved
+  assert.ok(resPending.trackPlans.get('t-lo-same')?.duplicateGroupId);
+  assert.ok(resPending.trackPlans.get('t-loose')?.duplicateGroupId);
+  assert.equal(resPending.trackPlans.get('t-lo-same')?.isDuplicateToMove, false);
+  assert.equal(resPending.trackPlans.get('t-loose')?.isDuplicateToMove, false);
+
+  // Once explicitly confirmed, duplicates move to _Duplikate/
+  const confirmedDecisions = Object.fromEntries(
+    resPending.duplicateGroups
+      .filter((g) => g.scope !== 'cross_album_notice')
+      .map((g) => [g.id, 'confirmed' as const])
+  );
+  const resConfirmed = evaluateLibraryPlan(
+    tracks,
+    [],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: confirmedDecisions, selectedOriginals: {} }
+  );
+  assert.equal(resConfirmed.trackPlans.get('t-lo-same')?.isDuplicateToMove, true);
+  assert.equal(resConfirmed.trackPlans.get('t-loose')?.isDuplicateToMove, true);
 });
 
 test('Duplicate tiebreaker order: higher quality -> more complete tags -> larger size -> older mtime', () => {
@@ -448,11 +470,12 @@ test('Fake-FLAC spectral warning never demotes Lossless track, and WAV media emb
     inMatchedReleaseTracklist: true,
   });
 
+  assert.equal(DEFAULT_CONFIG.enableEssentia, false);
   const res = evaluateLibraryPlan(
     [fakeFlac, wav],
     [],
     [],
-    { ...DEFAULT_CONFIG, essentiaAvailable: true },
+    { ...DEFAULT_CONFIG, enableEssentia: true, essentiaAvailable: true },
     { decisions: {}, renamedCanonical: {} },
     { decisions: {}, selectedOriginals: {} }
   );
@@ -1003,6 +1026,164 @@ test('Confidently matched sibling tracks with per-track backend releases stay al
     plan.trackPlans.get('brit-2')?.targetRelativePath.startsWith('Lossless/Britney Spears/2000 - ')
   );
 });
+
+test('mixedAlbumStrategy manual_review routes mixed Lossless+Lossy albums to _Review instead of Lossy', () => {
+  const flacTrack = makeTrack({
+    id: 'mix-flac',
+    title: 'One More Time',
+    trackNumber: '01',
+    codec: 'flac',
+    extension: '.flac',
+    bitrateKbps: 980,
+    matchedRelease: REL_DISCOVERY,
+    inMatchedReleaseTracklist: true,
+  });
+  const mp3Track = makeTrack({
+    id: 'mix-mp3',
+    title: 'Aerodynamic',
+    trackNumber: '02',
+    codec: 'mp3',
+    extension: '.mp3',
+    bitDepth: null,
+    bitrateKbps: 320,
+    matchedRelease: REL_DISCOVERY,
+    inMatchedReleaseTracklist: true,
+  });
+
+  const lowestPlan = evaluateLibraryPlan(
+    [flacTrack, mp3Track],
+    [],
+    [],
+    { ...DEFAULT_CONFIG, mixedAlbumStrategy: 'lowest_quality' },
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+  assert.equal(lowestPlan.trackPlans.get('mix-flac')?.isMixedAlbum, true);
+  assert.equal(lowestPlan.trackPlans.get('mix-flac')?.classification, 'album_track');
+  assert.ok(lowestPlan.trackPlans.get('mix-flac')?.targetRelativePath.startsWith('Lossy/'));
+
+  const reviewPlan = evaluateLibraryPlan(
+    [flacTrack, mp3Track],
+    [],
+    [],
+    { ...DEFAULT_CONFIG, mixedAlbumStrategy: 'manual_review' },
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+  assert.equal(reviewPlan.trackPlans.get('mix-flac')?.isMixedAlbum, true);
+  assert.equal(reviewPlan.trackPlans.get('mix-flac')?.classification, 'review_low_confidence');
+  assert.equal(reviewPlan.trackPlans.get('mix-flac')?.willSkipInMode2, true);
+  assert.ok(reviewPlan.trackPlans.get('mix-flac')?.targetRelativePath.startsWith('_Review/Lossless/'));
+  assert.ok(reviewPlan.trackPlans.get('mix-mp3')?.targetRelativePath.startsWith('_Review/Lossy/'));
+});
+
+test('buildDuplicateGroups matches ±2s duration boundaries (200s vs 201s) and cross-tier tagged vs untagged copies', () => {
+  const taggedFlac = makeTrack({
+    id: 'xt-flac',
+    artist: 'The Weeknd',
+    albumArtist: 'The Weeknd',
+    title: 'Blinding Lights',
+    durationSec: 200,
+    codec: 'flac',
+    extension: '.flac',
+    mbRecordingId: 'mb-blinding-lights',
+    matchedRelease: REL_DISCOVERY,
+    inMatchedReleaseTracklist: true,
+    isLooseFile: false,
+  });
+  const untaggedMp3 = makeTrack({
+    id: 'xt-mp3',
+    artist: 'The Weeknd',
+    albumArtist: 'The Weeknd',
+    title: 'Blinding Lights',
+    durationSec: 201,
+    codec: 'mp3',
+    extension: '.mp3',
+    bitDepth: null,
+    bitrateKbps: 192,
+    mbRecordingId: null,
+    acoustidId: null,
+    matchedRelease: null,
+    isLooseFile: true,
+  });
+
+  const plan = evaluateLibraryPlan(
+    [taggedFlac, untaggedMp3],
+    [],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  const actionable = plan.duplicateGroups.filter((g) => g.scope !== 'cross_album_notice');
+  assert.equal(actionable.length, 1);
+  assert.deepEqual(new Set(actionable[0].trackIds), new Set(['xt-flac', 'xt-mp3']));
+  assert.equal(actionable[0].recommendedOriginalId, 'xt-flac');
+});
+
+test('Any verified standalone mbArtistId with & or comma is protected from splitting, plus expanded band list', () => {
+  const hall = extractCanonicalAlbumArtist('Hall & Oates', null, false);
+  assert.equal(hall.canonical, 'Hall & Oates');
+  assert.equal(hall.wasProtectedBand, true);
+
+  const customBand = extractCanonicalAlbumArtist(
+    'Indie Duo & Friends',
+    '11111111-2222-3333-4444-555555555555',
+    false
+  );
+  assert.equal(customBand.canonical, 'Indie Duo & Friends');
+  assert.equal(customBand.wasProtectedBand, true);
+
+  const unverifiedCollab = extractCanonicalAlbumArtist('Calvin Harris & Dua Lipa', null, false);
+  assert.equal(unverifiedCollab.canonical, 'Calvin Harris');
+  assert.equal(unverifiedCollab.wasProtectedBand, false);
+});
+
+test('Empty album names fall back cleanly to Singles & Lose Tracks and companion file names are SMB-sanitized', () => {
+  const noAlbumTrack = makeTrack({
+    id: 'no-alb',
+    artist: 'Daft Punk',
+    albumArtist: 'Daft Punk',
+    title: 'Loose Single',
+    album: '',
+    year: '2020',
+    trackNumber: '',
+    isLooseFile: false,
+    sourceDir: 'Unsorted/Single',
+    sourceRelativePath: 'Unsorted/Single/loose.flac',
+    matchedRelease: { ...REL_DISCOVERY, title: '' },
+    inMatchedReleaseTracklist: true,
+  });
+
+  const plan = evaluateLibraryPlan(
+    [noAlbumTrack],
+    [
+      {
+        id: 'comp-unsafe',
+        sourceRelativePath: 'Unsorted/Single/cover:front?.jpg',
+        sourceDir: 'Unsorted/Single',
+        fileName: 'cover:front?.jpg',
+        extension: '.jpg',
+        sizeBytes: 12000,
+        albumKey: 'Unsorted/Single',
+        targetPath: null,
+        moved: false,
+      },
+    ],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  const target = plan.trackPlans.get('no-alb')!.targetRelativePath;
+  assert.ok(target.includes('/Singles & Lose Tracks/'), `Unexpected path: ${target}`);
+  assert.ok(!target.includes('2020 - /'), `Empty album dash leak in: ${target}`);
+  const compTarget = plan.evaluatedCompanions[0]?.targetPath ?? '';
+  assert.ok(compTarget.endsWith('/cover_front_.jpg'), `Unsanitized companion target: ${compTarget}`);
+});
+
 
 
 

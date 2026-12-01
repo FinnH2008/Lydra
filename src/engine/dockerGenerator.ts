@@ -1,4 +1,4 @@
-import { PipelineConfig } from '../types/tonarchiv';
+import { PipelineConfig } from '../types/lydra';
 
 export interface GeneratedDockerFile {
   filename: string;
@@ -52,6 +52,8 @@ export function generateDockerBundle(
       SMB_CASE_SAFE: "\${SMB_CASE_SAFE:-${config.smbCaseSafe ? 'true' : 'false'}}"
       MAX_PATH_LENGTH: "\${MAX_PATH_LENGTH:-${config.maxPathLength}}"
       CLEANUP_EMPTY_DIRS: "\${CLEANUP_EMPTY_DIRS:-${config.cleanupEmptyDirs ? 'true' : 'false'}}"
+      # Optional: Kommagetrennte erlaubte CORS-Origins (Standard: nur lokaler Zugriff)
+      CORS_ORIGINS: "\${CORS_ORIGINS:-}"
     volumes:
       # WICHTIG: Genau ein einzelner Mount fuer atomares Verschieben im selben Dateisystem
       - "\${HOST_MUSIC_DIR:-${config.hostMusicDir}}:/music"
@@ -154,6 +156,9 @@ COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \\
     && pip install --no-cache-dir -r /app/requirements.txt
 
+# ShazamIO ist optional fuer die Musik-ID-Erkennung ohne AcoustID-Treffer
+RUN pip install --no-cache-dir "shazamio>=0.6.0" || echo "[Lydra] ShazamIO nicht verfuegbar — laeuft ohne Shazam-Fallback weiter"
+
 # Essentia ist optional: Scheitert der Wheel-Install (z. B. ARM64), laeuft Lydra ohne Key/BPM/Spektral-Check weiter
 RUN if [ "$INSTALL_ESSENTIA" = "true" ]; then \\
       pip install --no-cache-dir essentia || echo "[Lydra] Essentia nicht verfuegbar — Key/BPM/Spektral-Check deaktiviert"; \\
@@ -244,10 +249,16 @@ SMB_CASE_SAFE=${config.smbCaseSafe ? 'true' : 'false'}
 MAX_PATH_LENGTH=${config.maxPathLength}
 MOVE_COMPANION_FILES=${config.moveCompanionFiles ? 'true' : 'false'}
 CLEANUP_EMPTY_DIRS=${config.cleanupEmptyDirs ? 'true' : 'false'}
+
+# Optional: Kommagetrennte erlaubte CORS-Origins fuer getrennte Frontend-Hosts
+CORS_ORIGINS=
 `;
 
   const appPy = `"""
-Lydra — Single-Container FastAPI Service & Audio-Pipeline
+Lydra — Single-Container FastAPI Service & Audio-Pipeline (Referenz-Vorlage)
+Hinweis: Das vollstaendige Produktions-Backend (inkl. AcoustID, MusicBrainz, ShazamIO, Discogs,
+Deezer, Cover Art Archive, LRCLIB, Mutagen-Tagging und atomarem Rollback) befindet sich im
+GitHub-Repository unter backend/app.py sowie im vorgebauten Image ${normalizedImage}.
 Serviert das statische React-Dashboard sowie alle /api/* Endpunkte ohne Node-Zwischenschicht.
 Features:
 - 3 sequenzielle Betriebsmodi: Modus 1 (Read-Only Analyse) -> Modus 2 (Taggen + Backup-Gate) -> Modus 3 (Verschieben) + Re-Run (Modus 2+3)
@@ -585,15 +596,21 @@ def api_rollback() -> Dict[str, Any]:
 
 
 # Statisches React-Dashboard direkt aus FastAPI ausliefern
-STATIC_DIR = Path("/app/static")
+STATIC_DIR = Path("/app/static").resolve()
 if STATIC_DIR.exists():
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str) -> FileResponse:
-        candidate = STATIC_DIR / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
+        cleaned = (full_path or "").lstrip("/")
+        if cleaned:
+            try:
+                candidate = (STATIC_DIR / cleaned).resolve()
+                candidate.relative_to(STATIC_DIR)
+                if candidate.is_file():
+                    return FileResponse(candidate)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Ungueltiger Pfad")
         return FileResponse(STATIC_DIR / "index.html")
 `;
 

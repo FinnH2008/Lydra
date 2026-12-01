@@ -8,7 +8,7 @@ import {
   DuplicateGroup,
   DuplicateMatchReason,
   DuplicateTiebreakerReason,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 interface DuplicatesViewProps {
   duplicateGroups: DuplicateGroup[];
@@ -189,6 +189,7 @@ export function DuplicatesView({
                     if (!track) return null;
                     const isOriginal = group.selectedOriginalId === tid;
                     const keepAll = group.decision === 'keep_both';
+                    const isConfirmedMove = group.decision === 'confirmed';
                     return (
                       <div key={tid} className="p-4 space-y-2 text-xs">
                         <div className="flex items-center justify-between gap-2">
@@ -197,8 +198,10 @@ export function DuplicatesView({
                               <span className="text-sky-300">Bleibt im Hauptbaum</span>
                             ) : isOriginal ? (
                               <span className="text-emerald-400">Original (Hauptbaum)</span>
+                            ) : isConfirmedMove ? (
+                              <span className="text-amber-400">Bestätigt · → _Duplikate/</span>
                             ) : (
-                              <span className="text-amber-400">→ _Duplikate/</span>
+                              <span className="text-slate-400">Empfehlung · Unbestätigt</span>
                             )}
                           </span>
                           <span className="font-mono text-slate-400">
@@ -233,9 +236,9 @@ export function DuplicatesView({
                   <table className="w-full min-w-[820px] table-fixed text-left text-xs">
                     <thead className="bg-[#0F141D] text-slate-400 border-b border-[#1F2737]">
                       <tr>
-                        <th className="w-[17%] py-2.5 pl-5 pr-3 font-medium">Rolle</th>
-                        <th className="w-[23%] py-2.5 px-3 font-medium">Codec &amp; Qualität</th>
-                        <th className="w-[22%] py-2.5 px-3 font-medium">Tags · Größe · Datum</th>
+                        <th className="w-[19%] py-2.5 pl-5 pr-3 font-medium">Rolle</th>
+                        <th className="w-[22%] py-2.5 px-3 font-medium">Codec &amp; Qualität</th>
+                        <th className="w-[21%] py-2.5 px-3 font-medium">Tags · Größe · Datum</th>
                         <th className="w-[22%] py-2.5 px-3 font-medium">Quellpfad</th>
                         <th className="w-[16%] py-2.5 pl-3 pr-5 font-medium text-right">Auswahl</th>
                       </tr>
@@ -246,6 +249,7 @@ export function DuplicatesView({
                         if (!track) return null;
                         const isOriginal = group.selectedOriginalId === tid;
                         const keepAll = group.decision === 'keep_both';
+                        const isConfirmedMove = group.decision === 'confirmed';
                         return (
                           <tr key={tid} className="hover:bg-slate-800/30">
                             <td className="py-3 pl-5 pr-3 font-medium truncate">
@@ -253,8 +257,10 @@ export function DuplicatesView({
                                 <span className="text-sky-300">Bleibt im Hauptbaum</span>
                               ) : isOriginal ? (
                                 <span className="text-emerald-400">Original (Hauptbaum)</span>
+                              ) : isConfirmedMove ? (
+                                <span className="text-amber-400">Bestätigt · → _Duplikate/</span>
                               ) : (
-                                <span className="text-amber-400">→ _Duplikate/</span>
+                                <span className="text-slate-400">Empfehlung · Unbestätigt</span>
                               )}
                             </td>
                             <td className="py-3 px-3 font-mono tabular-nums text-slate-200 truncate">

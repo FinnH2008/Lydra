@@ -5,7 +5,7 @@ import {
   CompanionFile,
   EvaluatedTrackPlan,
   PipelineConfig,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 interface RulesAndFoldersViewProps {
   config: PipelineConfig;
@@ -243,6 +243,29 @@ export function RulesAndFoldersView({
                 </span>
               </span>
             </label>
+
+            <div className="pt-2 border-t border-[#1F2737]">
+              <label htmlFor="mixed-album-strategy" className="block text-xs text-slate-400 mb-1">
+                Strategie für gemischte Alben (Lossless + Lossy im selben Album)
+              </label>
+              <select
+                id="mixed-album-strategy"
+                value={config.mixedAlbumStrategy}
+                onChange={(e) =>
+                  onChangeConfig({
+                    mixedAlbumStrategy: e.target.value as PipelineConfig['mixedAlbumStrategy'],
+                  })
+                }
+                className="w-full rounded-md bg-[#0B0E14] border border-[#1F2737] px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+              >
+                <option value="lowest_quality">
+                  Album komplett nach niedrigster Qualität einsortieren (Standard)
+                </option>
+                <option value="manual_review">
+                  Manuelle Prüfung: gemischte Alben in _Review/ auslagern
+                </option>
+              </select>
+            </div>
           </div>
         </section>
 
@@ -300,7 +323,31 @@ export function RulesAndFoldersView({
                 className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span className="text-slate-200">
-                Cover-Artwork direkt per Mutagen in die Audiodatei einbetten (+ cover.jpg pro Album)
+                Cover-Artwork direkt per Mutagen in die Audiodatei einbetten
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.saveFolderCoverJpg}
+                onChange={(e) => onChangeConfig({ saveFolderCoverJpg: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
+              />
+              <span className="text-slate-200">
+                Zusätzlich <span className="font-mono">cover.jpg</span> im Albumordner speichern
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.overwriteExistingCover}
+                onChange={(e) => onChangeConfig({ overwriteExistingCover: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
+              />
+              <span className="text-slate-200">
+                Bereits eingebettete Cover durch neu abgerufenes Cover ersetzen
               </span>
             </label>
 
@@ -312,7 +359,19 @@ export function RulesAndFoldersView({
                 className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
               />
               <span className="text-slate-200">
-                Synchronisierte Songtexte (LRCLIB / syncedlyrics) einbetten (+ .lrc Sidecar)
+                Synchronisierte Songtexte (LRCLIB) abrufen &amp; in die Audiodatei einbetten
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.writeLrcSidecar}
+                onChange={(e) => onChangeConfig({ writeLrcSidecar: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-[#0B0E14] accent-sky-400"
+              />
+              <span className="text-slate-200">
+                Zusätzlich <span className="font-mono">.lrc</span>-Sidecar-Datei neben dem Track schreiben
               </span>
             </label>
 

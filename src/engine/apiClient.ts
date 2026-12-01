@@ -8,7 +8,7 @@ import {
   PipelineConfig,
   RollbackJournal,
   SqliteCacheState,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 export interface BackendHealthResponse {
   status: string;
@@ -364,11 +364,15 @@ export async function fetchBackendQueue(
   }
 }
 
+export type BackendActionResult<T = Record<string, unknown>> =
+  | { ok: true; data: T; status: number }
+  | { ok: false; error: string; status: number };
+
 export async function postBackendAction<T = Record<string, unknown>>(
   baseUrl: string,
   path: string,
   body?: unknown
-): Promise<T | null> {
+): Promise<BackendActionResult<T>> {
   try {
     const res = await fetchWithTimeout(
       `${normalizeBaseUrl(baseUrl)}${path}`,
@@ -379,11 +383,35 @@ export async function postBackendAction<T = Record<string, unknown>>(
       },
       60_000
     );
-    if (!res.ok) return null;
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
+    const isJson = contentType.includes('application/json');
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      if (isJson) {
+        try {
+          const errBody = (await res.json()) as { detail?: unknown; message?: unknown; error?: unknown };
+          const rawDetail = errBody?.detail ?? errBody?.message ?? errBody?.error;
+          if (typeof rawDetail === 'string' && rawDetail.trim()) {
+            detail = rawDetail.trim();
+          }
+        } catch {
+          // Ignore malformed error body
+        }
+      }
+      return { ok: false, error: detail, status: res.status };
+    }
+    if (!isJson) {
+      return { ok: false, error: 'Unerwartete Backend-Antwort (kein JSON).', status: res.status };
+    }
+    return { ok: true, data: (await res.json()) as T, status: res.status };
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return {
+      ok: false,
+      error: isAbort
+        ? 'Zeitüberschreitung bei der Anfrage an das Backend.'
+        : 'Backend nicht erreichbar oder Netzwerkfehler.',
+      status: 0,
+    };
   }
 }

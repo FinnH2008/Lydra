@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { Check, Copy, Download, FileCode2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { generateDockerBundle } from '../engine/dockerGenerator';
-import { PipelineConfig } from '../types/tonarchiv';
+import { PipelineConfig } from '../types/lydra';
 
 interface DockerExportViewProps {
   config: PipelineConfig;

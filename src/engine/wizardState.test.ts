@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateLibraryPlan } from './classifierAndPlanner';
-import { DEFAULT_CONFIG } from '../types/tonarchiv';
+import { DEFAULT_CONFIG } from '../types/lydra';
 import {
   computeWizardProgress,
   createDemoLibrarySample,
@@ -52,6 +52,42 @@ test('computeWizardProgress blocks advancing from source when no tracks are load
   assert.equal(progress.stepStates.analyze, 'locked');
   assert.equal(progress.canNavigateTo.analyze, false);
   assert.equal(progress.completionPercent, 0);
+});
+
+test('computeWizardProgress unlocks analyze step when Docker backend is connected with 0 tracks yet', () => {
+  const onSource = computeWizardProgress({
+    currentStep: 'source',
+    tracksCount: 0,
+    mode1Completed: false,
+    mode2Completed: false,
+    mode3Completed: false,
+    openArtistConflicts: 0,
+    duplicateGroupCount: 0,
+    reviewCount: 0,
+    queueRunningOrPaused: false,
+    backendConnected: true,
+  });
+
+  assert.equal(onSource.canGoNext, true);
+  assert.equal(onSource.canNavigateTo.analyze, true);
+  assert.equal(onSource.canNavigateTo.review, false);
+  assert.equal(onSource.stepStates.analyze, 'available');
+
+  const onAnalyze = computeWizardProgress({
+    currentStep: 'analyze',
+    tracksCount: 0,
+    mode1Completed: false,
+    mode2Completed: false,
+    mode3Completed: false,
+    openArtistConflicts: 0,
+    duplicateGroupCount: 0,
+    reviewCount: 0,
+    queueRunningOrPaused: false,
+    backendConnected: true,
+  });
+
+  assert.equal(onAnalyze.canGoNext, false);
+  assert.ok(onAnalyze.nextBlockedReason);
 });
 
 test('computeWizardProgress unlocks steps once tracks are loaded and flags open conflicts', () => {

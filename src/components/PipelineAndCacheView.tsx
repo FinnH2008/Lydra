@@ -1,5 +1,5 @@
 import { AlertTriangle, Database, ShieldCheck, Trash2 } from 'lucide-react';
-import { PipelineConfig, SqliteCacheState } from '../types/tonarchiv';
+import { PipelineConfig, SqliteCacheState } from '../types/lydra';
 
 interface PipelineAndCacheViewProps {
   config: PipelineConfig;

@@ -7,7 +7,7 @@ import {
   ManualAssignment,
   PipelineConfig,
   SourceProvider,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 interface TrackInspectorDrawerProps {
   track: AudioTrack | null;
@@ -15,7 +15,7 @@ interface TrackInspectorDrawerProps {
   config: PipelineConfig;
   queueBusy?: boolean;
   onClose: () => void;
-  onSelectSource: (trackId: string, provider: SourceProvider) => void;
+  onSelectSource: (trackId: string, provider: SourceProvider, candidateIndex?: number) => void;
   onUpdateLyrics: (
     trackId: string,
     payload: { syncedLrc: string; plainText: string; status: 'synced' | 'plain' | 'instrumental' }
@@ -54,6 +54,7 @@ export function TrackInspectorDrawer({
   const [activeTab, setActiveTab] = useState<DrawerTab>('overview');
   const [imgError, setImgError] = useState(false);
   const [showManualEditor, setShowManualEditor] = useState(false);
+  const [manualFormDirty, setManualFormDirty] = useState(false);
 
   // Manual assignment editor state for review tracks
   const [chosenAssignment, setChosenAssignment] = useState<ManualAssignment>('album_track');
@@ -84,7 +85,32 @@ export function TrackInspectorDrawer({
     setLyricsDraft(track.lyrics?.syncedLrc || track.lyrics?.plainText || '');
     setLyricsSavedToast(false);
     setShowManualEditor(false);
+    setManualFormDirty(false);
   }, [track?.id]);
+
+  // Refresh draft fields when backend updates track (e.g. after Musik-ID / source switch) if user hasn't typed edits
+  useEffect(() => {
+    if (!track || manualFormDirty) return;
+    setEditAlbumArtist(track.albumArtist || '');
+    setEditArtist(track.artist || '');
+    setEditTitle(track.title || '');
+    setEditAlbum(track.album || '');
+    setEditYear(track.year || '');
+    setEditTrackNo(track.trackNumber || '');
+    setSelectedReleaseId(
+      track.manualReleaseId ?? track.matchedRelease?.releaseId ?? track.availableReleases?.[0]?.releaseId ?? ''
+    );
+  }, [
+    track?.albumArtist,
+    track?.artist,
+    track?.title,
+    track?.album,
+    track?.year,
+    track?.trackNumber,
+    track?.manualReleaseId,
+    track?.matchedRelease?.releaseId,
+    manualFormDirty,
+  ]);
 
   useEffect(() => {
     if (!track) return;
@@ -121,6 +147,7 @@ export function TrackInspectorDrawer({
 
   const handleReleaseDropdownChange = (relId: string) => {
     setSelectedReleaseId(relId);
+    setManualFormDirty(true);
     const rel = track.availableReleases.find((r) => r.releaseId === relId);
     if (rel) {
       setEditAlbumArtist(rel.albumArtist);
@@ -130,6 +157,7 @@ export function TrackInspectorDrawer({
   };
 
   const handleSaveManualAssignment = () => {
+    setManualFormDirty(false);
     if (chosenAssignment === 'album_track') {
       onApplyManualReviewAssignment(track.id, 'album_track', {
         manualReleaseId: selectedReleaseId || null,
@@ -147,7 +175,7 @@ export function TrackInspectorDrawer({
 
   const handleSaveLyrics = () => {
     const trimmed = lyricsDraft.trim();
-    const isSynced = /\[\d{2}:\d{2}\.\d{2}\]/.test(trimmed);
+    const isSynced = /\[\d{2}:\d{2}\.\d{1,3}\]/.test(trimmed);
     onUpdateLyrics(track.id, {
       syncedLrc: isSynced ? trimmed : '',
       plainText: trimmed,
@@ -532,7 +560,28 @@ export function TrackInspectorDrawer({
                             id="edit-album-artist"
                             type="text"
                             value={editAlbumArtist}
-                            onChange={(e) => setEditAlbumArtist(e.target.value)}
+                            onChange={(e) => {
+                              setEditAlbumArtist(e.target.value);
+                              setManualFormDirty(true);
+                            }}
+                            className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="edit-artist"
+                            className="block text-xs text-slate-400 mb-1"
+                          >
+                            ARTIST (Track-Künstler)
+                          </label>
+                          <input
+                            id="edit-artist"
+                            type="text"
+                            value={editArtist}
+                            onChange={(e) => {
+                              setEditArtist(e.target.value);
+                              setManualFormDirty(true);
+                            }}
                             className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
@@ -547,7 +596,10 @@ export function TrackInspectorDrawer({
                             id="edit-album"
                             type="text"
                             value={editAlbum}
-                            onChange={(e) => setEditAlbum(e.target.value)}
+                            onChange={(e) => {
+                              setEditAlbum(e.target.value);
+                              setManualFormDirty(true);
+                            }}
                             className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
@@ -562,11 +614,14 @@ export function TrackInspectorDrawer({
                             id="edit-title"
                             type="text"
                             value={editTitle}
-                            onChange={(e) => setEditTitle(e.target.value)}
+                            onChange={(e) => {
+                              setEditTitle(e.target.value);
+                              setManualFormDirty(true);
+                            }}
                             className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                           />
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="sm:col-span-2 grid grid-cols-2 gap-3">
                           <div>
                             <label
                               htmlFor="edit-year"
@@ -578,7 +633,10 @@ export function TrackInspectorDrawer({
                               id="edit-year"
                               type="text"
                               value={editYear}
-                              onChange={(e) => setEditYear(e.target.value)}
+                              onChange={(e) => {
+                                setEditYear(e.target.value);
+                                setManualFormDirty(true);
+                              }}
                               className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400"
                             />
                           </div>
@@ -593,7 +651,10 @@ export function TrackInspectorDrawer({
                               id="edit-trackno"
                               type="text"
                               value={editTrackNo}
-                              onChange={(e) => setEditTrackNo(e.target.value)}
+                              onChange={(e) => {
+                                setEditTrackNo(e.target.value);
+                                setManualFormDirty(true);
+                              }}
                               className="w-full rounded-md bg-[#131822] border border-[#1F2737] px-3 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-400"
                             />
                           </div>
@@ -625,11 +686,15 @@ export function TrackInspectorDrawer({
                   Quellen-Abgleich (MusicBrainz / ShazamIO / Discogs / Deezer)
                 </h3>
                 <div className="divide-y divide-[#1F2737] border border-[#1F2737] rounded-md bg-[#0B0E14]">
-                  {track.sourceCandidates.map((cand) => {
-                    const selected = track.activeSource === cand.provider;
+                  {track.sourceCandidates.map((cand, idx) => {
+                    const selected =
+                      track.activeSource === cand.provider &&
+                      track.title === cand.title &&
+                      track.artist === cand.artist &&
+                      (!cand.mbRecordingId || track.mbRecordingId === cand.mbRecordingId);
                     return (
                       <div
-                        key={cand.provider}
+                        key={`${cand.provider}-${idx}`}
                         className="p-3.5 flex items-start justify-between gap-4"
                       >
                         <div className="space-y-0.5 text-xs min-w-0">
@@ -662,7 +727,7 @@ export function TrackInspectorDrawer({
                         </div>
                         <button
                           type="button"
-                          onClick={() => onSelectSource(track.id, cand.provider)}
+                          onClick={() => onSelectSource(track.id, cand.provider, idx)}
                           disabled={selected}
                           className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
                             selected

@@ -6,7 +6,7 @@ import {
   CompanionFile,
   LeftoverFile,
   SourceMatchCandidate,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 const AUDIO_EXTENSIONS = new Set([
   '.flac',
@@ -39,11 +39,15 @@ const COMPANION_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
   '.png',
+  '.webp',
   '.cue',
   '.log',
   '.m3u',
   '.m3u8',
   '.pdf',
+  '.nfo',
+  '.lrc',
+  '.txt',
 ]);
 
 export function getExtensionLower(fileName: string): string {
@@ -251,7 +255,7 @@ export async function scanLocalFileList(
           ? firstLyricObj
           : firstLyricObj?.text ??
             (firstLyricObj?.syncText?.map((s) => s.text).join('\n') ?? '');
-      const hasSyncedLrc = /\[\d{2}:\d{2}\.\d{2}\]/.test(extractedLyricText);
+      const hasSyncedLrc = /\[\d{2}:\d{2}\.\d{1,3}\]/.test(extractedLyricText);
 
       const mbArtistId = common.musicbrainz_artistid?.[0] ?? null;
       const mbRecordingId = common.musicbrainz_recordingid ?? null;

@@ -300,11 +300,11 @@ export interface PipelineConfig {
   writeRollbackJournal: boolean;
 }
 
-export type JournalEntryStatus = 'pending' | 'done' | 'failed' | 'rolled_back';
+export type JournalEntryStatus = 'pending' | 'planned' | 'done' | 'failed' | 'rolled_back';
 
 export interface JournalEntry {
   id: string;
-  kind: 'tag' | 'move_track' | 'move_companion';
+  kind: 'tag' | 'tag_track' | 'move_track' | 'move_companion';
   trackId?: string;
   fromPath: string;
   toPath: string;
@@ -321,6 +321,7 @@ export interface RollbackJournal {
   lastFsyncIso: string | null;
   entries: JournalEntry[];
   removedEmptyDirs: string[];
+  movedSourceDirs?: string[];
 }
 
 export type WorkflowModeId = 'analyze' | 'tag' | 'move';
@@ -416,7 +417,7 @@ export const DEFAULT_CONFIG: PipelineConfig = {
   confidenceThreshold: 0.8,
   enableShazamFallback: true,
   shazamioAvailable: false,
-  enableEssentia: true,
+  enableEssentia: false,
   essentiaAvailable: false,
   acoustidKeyConfigured: false,
   discogsTokenConfigured: false,

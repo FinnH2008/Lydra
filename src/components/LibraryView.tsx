@@ -30,7 +30,7 @@ import {
   PipelineConfig,
   RollbackJournal,
   SqliteCacheState,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 import { NavSectionId } from './Sidebar';
 
 export type LibraryFilterId =
@@ -371,9 +371,7 @@ export function LibraryView({
         ref={folderInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is standard in Chromium/Firefox/Safari for directory selection
         webkitdirectory=""
-        directory=""
         onChange={handleFileSelection}
         aria-label="Lokalen Musikordner auswählen"
         className="sr-only"
@@ -382,7 +380,7 @@ export function LibraryView({
         ref={filesInputRef}
         type="file"
         multiple
-        accept=".flac,.mp3,.m4a,.mp4,.ogg,.oga,.opus,.wav,.aiff,.aif,.wma,.jpg,.jpeg,.png,.cue,.log,.m3u,.m3u8,.pdf,.txt,.nfo"
+        accept=".flac,.mp3,.m4a,.mp4,.ogg,.oga,.opus,.wav,.aiff,.aif,.wma,.jpg,.jpeg,.png,.webp,.cue,.log,.m3u,.m3u8,.pdf,.txt,.nfo,.lrc"
         onChange={handleFileSelection}
         aria-label="Einzelne Audiodateien auswählen"
         className="sr-only"

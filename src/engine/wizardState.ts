@@ -1,4 +1,4 @@
-import { AudioTrack, CompanionFile, LeftoverFile } from '../types/tonarchiv';
+import { AudioTrack, CompanionFile, LeftoverFile } from '../types/lydra';
 
 export type AppViewMode = 'selector' | 'compact' | 'advanced';
 
@@ -116,22 +116,28 @@ export interface WizardProgressState {
 
 export function computeWizardProgress(input: WizardProgressInput): WizardProgressState {
   const hasTracks = input.tracksCount > 0;
+  const canStartAnalyze = hasTracks || input.backendConnected;
   const currentIndex = getWizardStepIndex(input.currentStep);
 
   const canNavigateTo: Record<WizardStepId, boolean> = {
     source: true,
-    analyze: hasTracks,
+    analyze: canStartAnalyze,
     review: hasTracks,
     tag: hasTracks,
     sort: hasTracks,
   };
 
   const stepStates: Record<WizardStepId, WizardStepVisualState> = {
-    source: input.currentStep === 'source' ? 'current' : hasTracks ? 'completed' : 'available',
+    source:
+      input.currentStep === 'source'
+        ? 'current'
+        : canStartAnalyze
+          ? 'completed'
+          : 'available',
     analyze:
       input.currentStep === 'analyze'
         ? 'current'
-        : !hasTracks
+        : !canStartAnalyze
           ? 'locked'
           : input.mode1Completed
             ? 'completed'
@@ -145,9 +151,7 @@ export function computeWizardProgress(input: WizardProgressInput): WizardProgres
             ? 'attention'
             : input.mode2Completed || input.mode3Completed
               ? 'completed'
-              : input.mode1Completed
-                ? 'available'
-                : 'available',
+              : 'available',
     tag:
       input.currentStep === 'tag'
         ? 'current'
@@ -172,8 +176,10 @@ export function computeWizardProgress(input: WizardProgressInput): WizardProgres
 
   let nextBlockedReason: string | null = null;
   if (nextStep) {
-    if (input.currentStep === 'source' && !hasTracks) {
+    if (input.currentStep === 'source' && !canStartAnalyze) {
       nextBlockedReason = 'Bitte zuerst einen Musikordner einbinden oder ein Backend verbinden.';
+    } else if (input.currentStep === 'analyze' && !hasTracks) {
+      nextBlockedReason = 'Bitte zuerst die Bibliothek scannen und analysieren.';
     } else if (input.queueRunningOrPaused) {
       nextBlockedReason = 'Bitte warten oder pausieren, bis der laufende Vorgang beendet ist.';
     }

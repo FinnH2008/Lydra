@@ -1,4 +1,4 @@
-import { AudioCodec, CollisionType, QualityTier } from '../types/tonarchiv';
+import { AudioCodec, CollisionType, QualityTier } from '../types/lydra';
 
 const LOSSLESS_CODECS: ReadonlySet<AudioCodec> = new Set([
   'flac',

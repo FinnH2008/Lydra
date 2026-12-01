@@ -48,7 +48,7 @@ import {
   RollbackJournal,
   SourceProvider,
   SqliteCacheState,
-} from './types/tonarchiv';
+} from './types/lydra';
 
 const INITIAL_QUEUE: BackgroundQueueState = {
   activeMode: null,
@@ -212,6 +212,7 @@ export default function App() {
   // Connect to real FastAPI Single-Container backend if available (with in-flight mutex)
   const inFlightStateSyncRef = useRef(false);
   const pendingStateSyncRef = useRef(false);
+  const configHydratedRef = useRef(false);
   const trackCountRef = useRef(0);
   trackCountRef.current = tracks.length;
 
@@ -245,24 +246,30 @@ export default function App() {
             // Ignore storage quota errors
           }
         }
+        const shouldHydrateConfig = !configHydratedRef.current;
         setConfig((prev) => ({
           ...prev,
-          ...(health.config ?? {}),
+          ...(shouldHydrateConfig ? (health.config ?? {}) : {}),
           containerMusicDir: health.music_dir || prev.containerMusicDir,
           essentiaAvailable: health.essentia_available,
           acoustidKeyConfigured: health.acoustid_configured,
           discogsTokenConfigured: health.discogs_configured,
-          enableShazamFallback: health.shazamio_enabled,
           shazamioAvailable: health.shazamio_available ?? prev.shazamioAvailable,
-          wavEmbedMedia: health.wav_embed_media,
+          ...(shouldHydrateConfig
+            ? {
+                enableShazamFallback: health.shazamio_enabled,
+                wavEmbedMedia: health.wav_embed_media,
+              }
+            : {}),
         }));
 
         const state = await fetchBackendState(targetUrl);
         if (state) {
           revokeCoverUrls();
-          if (state.config) {
+          if (shouldHydrateConfig && state.config) {
             setConfig((prev) => ({ ...prev, ...state.config }));
           }
+          configHydratedRef.current = true;
           setTracks(state.tracks ?? []);
           setCompanions(state.companions ?? []);
           setLeftovers(state.leftovers ?? []);
@@ -286,6 +293,8 @@ export default function App() {
           );
           setMode3Completed(Boolean(state.mode3Completed) || (qDone && qMode === 'move'));
           setActiveSourceLabel(health.music_dir || '/music');
+        } else if (shouldHydrateConfig) {
+          configHydratedRef.current = true;
         }
 
         if (!silent) {
@@ -368,14 +377,44 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [backendConnected, backendUrl, queue.status, checkAndLoadBackend]);
 
-  // Load full track detail (including full synced/plain lyrics) on demand when opening inspector
+  // Load full track detail (including full synced/plain lyrics) on demand when opening inspector.
+  // Never overwrite unsaved client-side edits (manual assignments, source switches, or edited lyrics).
   const handleSelectTrack = useCallback(
     (trackId: string) => {
       setSelectedTrackId(trackId);
       if (!backendConnected) return;
       void fetchBackendTrackDetail(backendUrl, trackId).then((detail) => {
         if (!detail) return;
-        setTracks((prev) => prev.map((t) => (t.id === detail.id ? { ...t, ...detail } : t)));
+        setTracks((prev) =>
+          prev.map((t) => {
+            if (t.id !== detail.id) return t;
+            const hasLocalEdits =
+              t.pendingReRunTagAndMove || t.manualAssignment !== 'none';
+            const mergedLyrics =
+              t.lyrics.syncedLrc || t.lyrics.plainText
+                ? t.lyrics
+                : detail.lyrics;
+            if (hasLocalEdits) {
+              return {
+                ...t,
+                lyrics: mergedLyrics,
+                availableReleases:
+                  t.availableReleases.length > 0
+                    ? t.availableReleases
+                    : detail.availableReleases,
+                sourceCandidates:
+                  t.sourceCandidates.length > 0
+                    ? t.sourceCandidates
+                    : detail.sourceCandidates,
+              };
+            }
+            return {
+              ...t,
+              ...detail,
+              lyrics: mergedLyrics,
+            };
+          })
+        );
       });
     },
     [backendConnected, backendUrl]
@@ -625,21 +664,29 @@ export default function App() {
       }
 
       if (backendConnected) {
-        const res = await postBackendAction<{ started?: boolean; reason?: string }>(
-          backendUrl,
-          '/api/mode/retry-failed',
-          {
-            config,
-            trackIds: options?.trackIds ?? null,
-            includeUnmatched: Boolean(options?.includeUnmatched),
-          }
-        );
-        if (res && res.started === false) {
-          showToast(res.reason || 'Nachprüfung konnte nicht gestartet werden.');
+        const res = await postBackendAction<{
+          started?: boolean;
+          reason?: string;
+          queue?: BackgroundQueueState;
+        }>(backendUrl, '/api/mode/retry-failed', {
+          config,
+          trackIds: options?.trackIds ?? null,
+          includeUnmatched: Boolean(options?.includeUnmatched),
+        });
+        if (!res.ok) {
+          showToast(`Nachprüfung fehlgeschlagen: ${res.error}`);
           return;
         }
-        const q = await fetchBackendQueue(backendUrl);
-        if (q) setQueue(q);
+        if (res.data.started === false) {
+          showToast(res.data.reason || 'Nachprüfung konnte nicht gestartet werden.');
+          return;
+        }
+        if (res.data.queue) {
+          setQueue(res.data.queue);
+        } else {
+          const q = await fetchBackendQueue(backendUrl);
+          if (q) setQueue(q);
+        }
         showToast('MusicBrainz-Nachprüfung für fehlgeschlagene Tracks gestartet.');
         return;
       }
@@ -752,21 +799,30 @@ export default function App() {
         reason?: string;
         acoustidActive?: boolean;
         shazamioActive?: boolean;
+        queue?: BackgroundQueueState;
       }>(backendUrl, '/api/mode/retag-audio-id', {
         config,
         scope: options.scope,
         trackIds: options.trackIds,
         useAudioId: true,
       });
-      if (res && res.started === false) {
-        showToast(res.reason || 'Musik-ID Nach-Taggen konnte nicht gestartet werden.');
+      if (!res.ok) {
+        showToast(`Musik-ID fehlgeschlagen: ${res.error}`);
         return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Musik-ID Nach-Taggen konnte nicht gestartet werden.');
+        return;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
       const engines = [
-        res?.acoustidActive ? 'AcoustID' : null,
-        res?.shazamioActive ? 'ShazamIO' : null,
+        res.data.acoustidActive ? 'AcoustID' : null,
+        res.data.shazamioActive ? 'ShazamIO' : null,
       ]
         .filter(Boolean)
         .join(' + ');
@@ -790,6 +846,7 @@ export default function App() {
         .filter((t) => {
           const plan = evaluation.trackPlans.get(t.id);
           if (!plan) return false;
+          if (plan.isDuplicateToMove) return false;
           if (subset) return true;
           return !plan.hasOpenArtistConflict && !plan.willSkipInMode2;
         })
@@ -807,6 +864,16 @@ export default function App() {
             year: t.year,
             trackNumber: t.trackNumber,
             genre: t.genre,
+            isrc: t.isrc,
+            compilationFlag: t.compilationFlag,
+            bpm: t.bpm,
+            musicalKey: t.musicalKey,
+            camelotKey: t.camelotKey,
+            mbRecordingId: t.mbRecordingId,
+            mbArtistId: t.mbArtistId,
+            acoustidId: t.acoustidId,
+            manualAssignment: t.manualAssignment,
+            manualReleaseId: t.manualReleaseId,
             cover: t.cover,
             lyrics: t.lyrics,
             isDjRemix: plan?.classification === 'dj_remix' || t.manualAssignment === 'dj_remix',
@@ -859,9 +926,25 @@ export default function App() {
 
     if (nextModeAction.mode === 'analyze') {
       if (backendConnected) {
-        await postBackendAction(backendUrl, '/api/mode/analyze', { config });
-        const q = await fetchBackendQueue(backendUrl);
-        if (q) setQueue(q);
+        const res = await postBackendAction<{
+          started?: boolean;
+          reason?: string;
+          queue?: BackgroundQueueState;
+        }>(backendUrl, '/api/mode/analyze', { config });
+        if (!res.ok) {
+          showToast(`Modus 1 konnte nicht gestartet werden: ${res.error}`);
+          return;
+        }
+        if (res.data.started === false) {
+          showToast(res.data.reason || 'Modus 1 konnte nicht gestartet werden.');
+          return;
+        }
+        if (res.data.queue) {
+          setQueue(res.data.queue);
+        } else {
+          const q = await fetchBackendQueue(backendUrl);
+          if (q) setQueue(q);
+        }
         showToast('Modus 1 (Analyse) im Docker-Container gestartet.');
       } else {
         void runLocalMode1Analysis(0);
@@ -880,41 +963,62 @@ export default function App() {
         setBackupModalOpen(true);
         return;
       }
-      const res = await postBackendAction<{ started?: boolean; reason?: string }>(
-        backendUrl,
-        '/api/mode/tag',
-        {
-          config,
-          tracks: buildTagPayload(),
-        }
-      );
-      if (res && res.started === false) {
-        showToast(res.reason || 'Modus 2 konnte nicht gestartet werden.');
+      const res = await postBackendAction<{
+        started?: boolean;
+        reason?: string;
+        queue?: BackgroundQueueState;
+      }>(backendUrl, '/api/mode/tag', {
+        config,
+        tracks: buildTagPayload(),
+      });
+      if (!res.ok) {
+        showToast(`Modus 2 fehlgeschlagen: ${res.error}`);
         return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Modus 2 konnte nicht gestartet werden.');
+        return;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
       showToast('Modus 2 (Taggen & Cover) im Docker-Container gestartet.');
       return;
     }
 
     if (nextModeAction.mode === 'move') {
-      const { moves, companionMoves } = buildMovePayload();
-      const res = await postBackendAction<{ started?: boolean; reason?: string }>(
-        backendUrl,
-        '/api/mode/move',
-        {
-          config,
-          moves,
-          companionMoves,
-        }
-      );
-      if (res && res.started === false) {
-        showToast(res.reason || 'Modus 3 konnte nicht gestartet werden.');
+      if (!journal.backupConfirmedAt) {
+        setPendingModeAfterBackup('tag');
+        setBackupModalOpen(true);
         return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
+      const { moves, companionMoves } = buildMovePayload();
+      const res = await postBackendAction<{
+        started?: boolean;
+        reason?: string;
+        queue?: BackgroundQueueState;
+      }>(backendUrl, '/api/mode/move', {
+        config,
+        moves,
+        companionMoves,
+      });
+      if (!res.ok) {
+        showToast(`Modus 3 fehlgeschlagen: ${res.error}`);
+        return;
+      }
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Modus 3 konnte nicht gestartet werden.');
+        return;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
       showToast('Modus 3 (Atomares Verschieben) im Docker-Container gestartet.');
       return;
     }
@@ -926,22 +1030,30 @@ export default function App() {
         return;
       }
       const { moves } = buildMovePayload(pendingReRunTracks);
-      const res = await postBackendAction<{ started?: boolean; reason?: string }>(
-        backendUrl,
-        '/api/mode/rerun',
-        {
-          config,
-          trackIds: pendingReRunTracks.map((t) => t.id),
-          tracks: buildTagPayload(pendingReRunTracks),
-          moves,
-        }
-      );
-      if (res && res.started === false) {
-        showToast(res.reason || 'Gezielter Re-Run konnte nicht gestartet werden.');
+      const res = await postBackendAction<{
+        started?: boolean;
+        reason?: string;
+        queue?: BackgroundQueueState;
+      }>(backendUrl, '/api/mode/rerun', {
+        config,
+        trackIds: pendingReRunTracks.map((t) => t.id),
+        tracks: buildTagPayload(pendingReRunTracks),
+        moves,
+      });
+      if (!res.ok) {
+        showToast(`Re-Run fehlgeschlagen: ${res.error}`);
         return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Gezielter Re-Run konnte nicht gestartet werden.');
+        return;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
       showToast(
         `Gezielter Re-Run (Taggen & Neu-Sortieren) für ${pendingReRunTracks.length} Tracks gestartet.`
       );
@@ -960,47 +1072,67 @@ export default function App() {
       '/api/backup/confirm',
       { confirmed: true }
     );
-    if (confirmRes?.backupConfirmedAt) {
+    if (!confirmRes.ok) {
+      showToast(`Backup-Bestätigung fehlgeschlagen: ${confirmRes.error}`);
+      return;
+    }
+    if (confirmRes.data.backupConfirmedAt) {
       setJournal((prev) => ({
         ...prev,
-        backupConfirmedAt: confirmRes.backupConfirmedAt ?? new Date().toISOString(),
+        backupConfirmedAt: confirmRes.data.backupConfirmedAt ?? new Date().toISOString(),
       }));
     }
 
     if (modeToLaunch === 'tag') {
-      const res = await postBackendAction<{ started?: boolean; reason?: string }>(
-        backendUrl,
-        '/api/mode/tag',
-        {
-          config,
-          tracks: buildTagPayload(),
-        }
-      );
-      if (res && res.started === false) {
-        showToast(res.reason || 'Modus 2 konnte nicht gestartet werden.');
+      const res = await postBackendAction<{
+        started?: boolean;
+        reason?: string;
+        queue?: BackgroundQueueState;
+      }>(backendUrl, '/api/mode/tag', {
+        config,
+        tracks: buildTagPayload(),
+      });
+      if (!res.ok) {
+        showToast(`Modus 2 fehlgeschlagen: ${res.error}`);
         return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Modus 2 konnte nicht gestartet werden.');
+        return;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
       showToast('Modus 2 (Taggen & Cover) im Docker-Container gestartet.');
     } else if (modeToLaunch === 'rerun') {
       const { moves } = buildMovePayload(pendingReRunTracks);
-      const res = await postBackendAction<{ started?: boolean; reason?: string }>(
-        backendUrl,
-        '/api/mode/rerun',
-        {
-          config,
-          trackIds: pendingReRunTracks.map((t) => t.id),
-          tracks: buildTagPayload(pendingReRunTracks),
-          moves,
-        }
-      );
-      if (res && res.started === false) {
-        showToast(res.reason || 'Gezielter Re-Run konnte nicht gestartet werden.');
+      const res = await postBackendAction<{
+        started?: boolean;
+        reason?: string;
+        queue?: BackgroundQueueState;
+      }>(backendUrl, '/api/mode/rerun', {
+        config,
+        trackIds: pendingReRunTracks.map((t) => t.id),
+        tracks: buildTagPayload(pendingReRunTracks),
+        moves,
+      });
+      if (!res.ok) {
+        showToast(`Re-Run fehlgeschlagen: ${res.error}`);
         return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Gezielter Re-Run konnte nicht gestartet werden.');
+        return;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
       showToast(
         `Gezielter Re-Run (Taggen & Neu-Sortieren) für ${pendingReRunTracks.length} Tracks gestartet.`
       );
@@ -1025,18 +1157,52 @@ export default function App() {
 
   const handleRollbackJournal = async () => {
     if (!backendConnected) return;
-    await postBackendAction(backendUrl, '/api/rollback');
+    const res = await postBackendAction<{
+      rolledBack?: boolean;
+      restoredMoves?: number;
+      restoredTags?: number;
+      failedCount?: number;
+    }>(backendUrl, '/api/rollback');
+    if (!res.ok) {
+      showToast(`Rollback fehlgeschlagen: ${res.error}`);
+      return;
+    }
     await checkAndLoadBackend(backendUrl, true);
-    showToast('Rollback über FastAPI-Journal ausgeführt.');
+    const moves = res.data.restoredMoves ?? 0;
+    const tags = res.data.restoredTags ?? 0;
+    const failed = res.data.failedCount ?? 0;
+    if (failed > 0) {
+      showToast(
+        `Rollback teilweise ausgeführt (${moves} Dateien, ${tags} Tags wiederhergestellt, ${failed} Fehler).`
+      );
+    } else {
+      showToast(
+        `Rollback abgeschlossen (${moves} Dateien zurückverschoben, ${tags} Tags wiederhergestellt).`
+      );
+    }
   };
 
   const handleResumeInterrupted = async () => {
     if (cache.interruptedAnalyzeCheckpoint !== null) {
       if (backendConnected) {
-        await postBackendAction(backendUrl, '/api/mode/analyze', {
-          resumeFrom: cache.interruptedAnalyzeCheckpoint,
-        });
-        await checkAndLoadBackend(backendUrl, true);
+        const res = await postBackendAction<{ queue?: BackgroundQueueState }>(
+          backendUrl,
+          '/api/mode/analyze',
+          {
+            config,
+            resumeFrom: cache.interruptedAnalyzeCheckpoint,
+          }
+        );
+        if (!res.ok) {
+          showToast(`Fortsetzen fehlgeschlagen: ${res.error}`);
+          return;
+        }
+        if (res.data.queue) {
+          setQueue(res.data.queue);
+        } else {
+          const q = await fetchBackendQueue(backendUrl);
+          if (q) setQueue(q);
+        }
       } else {
         void runLocalMode1Analysis(cache.interruptedAnalyzeCheckpoint);
       }
@@ -1044,36 +1210,60 @@ export default function App() {
     }
 
     if (backendConnected && journal.state === 'interrupted') {
-      if (journal.mode === 'tag') {
-        await postBackendAction(backendUrl, '/api/mode/tag', {
-          config,
-          tracks: buildTagPayload(),
-        });
-      } else {
-        const { moves, companionMoves } = buildMovePayload();
-        await postBackendAction(backendUrl, '/api/mode/move', {
-          config,
-          moves,
-          companionMoves,
-          resume: true,
-        });
+      const res =
+        journal.mode === 'tag'
+          ? await postBackendAction<{ queue?: BackgroundQueueState }>(
+              backendUrl,
+              '/api/mode/tag',
+              {
+                config,
+                tracks: buildTagPayload(),
+              }
+            )
+          : await postBackendAction<{ queue?: BackgroundQueueState }>(
+              backendUrl,
+              '/api/mode/move',
+              {
+                config,
+                ...buildMovePayload(),
+                resume: true,
+              }
+            );
+      if (!res.ok) {
+        showToast(`Fortsetzen fehlgeschlagen: ${res.error}`);
+        return;
       }
-      const q = await fetchBackendQueue(backendUrl);
-      if (q) setQueue(q);
-      await checkAndLoadBackend(backendUrl, true);
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
     }
   };
 
   // Track Inspector actions
-  const handleSelectSource = (trackId: string, provider: SourceProvider) => {
+  const handleSelectSource = (
+    trackId: string,
+    provider: SourceProvider,
+    candidateIndex?: number
+  ) => {
     setTracks((prev) =>
       prev.map((t) => {
         if (t.id !== trackId) return t;
-        const cand = t.sourceCandidates.find((c) => c.provider === provider);
+        const cand =
+          candidateIndex !== undefined &&
+          candidateIndex >= 0 &&
+          candidateIndex < t.sourceCandidates.length
+            ? t.sourceCandidates[candidateIndex]
+            : t.sourceCandidates.find((c) => c.provider === provider);
         if (!cand) return t;
+        const matchedRel = cand.mbReleaseId
+          ? t.availableReleases.find((r) => r.releaseId === cand.mbReleaseId) ?? t.matchedRelease
+          : t.matchedRelease;
         return {
           ...t,
-          activeSource: provider,
+          activeSource: cand.provider,
           artist: cand.artist,
           albumArtist: cand.albumArtist,
           title: cand.title,
@@ -1081,6 +1271,9 @@ export default function App() {
           year: cand.year,
           acoustidConfidence: cand.confidence,
           mbRecordingId: cand.mbRecordingId ?? t.mbRecordingId,
+          mbArtistId: cand.mbArtistId ?? t.mbArtistId,
+          matchedRelease: matchedRel,
+          pendingReRunTagAndMove: mode3Completed ? true : t.pendingReRunTagAndMove,
         };
       })
     );
@@ -1223,7 +1416,11 @@ export default function App() {
   const handleClearCache = async () => {
     clearBrowserLookupCache();
     if (backendConnected) {
-      await postBackendAction(backendUrl, '/api/cache/clear');
+      const res = await postBackendAction(backendUrl, '/api/cache/clear');
+      if (!res.ok) {
+        showToast(`Cache konnte nicht geleert werden: ${res.error}`);
+        return;
+      }
     }
     setCache((prev) => ({
       ...prev,
@@ -1246,12 +1443,16 @@ export default function App() {
       keptSample?: string[];
       keptReasons?: string[];
     }>(backendUrl, '/api/cleanup-empty');
-    const dirCount = res?.removedCount ?? 0;
-    const fileCount = res?.removedFilesCount ?? 0;
-    const keptCount = res?.keptCount ?? 0;
+    if (!res.ok) {
+      showToast(`Aufräumen fehlgeschlagen: ${res.error}`);
+      return;
+    }
+    const dirCount = res.data.removedCount ?? 0;
+    const fileCount = res.data.removedFilesCount ?? 0;
+    const keptCount = res.data.keptCount ?? 0;
     const reasonHint =
-      res?.keptReasons && res.keptReasons.length > 0
-        ? ` Behalten: ${res.keptReasons.slice(0, 4).join(', ')}${keptCount > 4 ? ' …' : ''}`
+      res.data.keptReasons && res.data.keptReasons.length > 0
+        ? ` Behalten: ${res.data.keptReasons.slice(0, 4).join(', ')}${keptCount > 4 ? ' …' : ''}`
         : '';
     if (dirCount > 0) {
       showToast(
@@ -1269,7 +1470,11 @@ export default function App() {
   const handleRescanBackend = async () => {
     if (!backendConnected) return;
     showToast('Scanne /music auf der Festplatte neu …');
-    await postBackendAction(backendUrl, '/api/rescan');
+    const res = await postBackendAction(backendUrl, '/api/rescan');
+    if (!res.ok) {
+      showToast(`Neu-Scan fehlgeschlagen: ${res.error}`);
+      return;
+    }
     await checkAndLoadBackend(backendUrl, true);
     showToast('Musikordner (/music) frisch eingelesen.');
   };

@@ -3,7 +3,7 @@ import {
   ArtistClusterRule,
   ArtistClusterStatus,
   AudioTrack,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 
 /**
  * Known standalone artists in MusicBrainz whose names contain "&", ",", or "vs."
@@ -60,6 +60,97 @@ export const PROTECTED_MBID_ARTISTS: ReadonlyMap<
     {
       canonicalName: 'Florence + the Machine',
       mbArtistId: '5fee3020-513b-48c2-b1f7-4681b01db0c6',
+    },
+  ],
+  [
+    'hall & oates',
+    {
+      canonicalName: 'Hall & Oates',
+      mbArtistId: '7746d775-9550-4360-b8d5-c37bd448ce01',
+    },
+  ],
+  [
+    'daryl hall & john oates',
+    {
+      canonicalName: 'Daryl Hall & John Oates',
+      mbArtistId: '7746d775-9550-4360-b8d5-c37bd448ce01',
+    },
+  ],
+  [
+    'mumford & sons',
+    {
+      canonicalName: 'Mumford & Sons',
+      mbArtistId: 'c44e9c22-ef82-4a77-9bcd-af6c958446d6',
+    },
+  ],
+  [
+    'kool & the gang',
+    {
+      canonicalName: 'Kool & The Gang',
+      mbArtistId: '6376e7f7-64e4-43c0-a316-249f03651876',
+    },
+  ],
+  [
+    'crosby, stills & nash',
+    {
+      canonicalName: 'Crosby, Stills & Nash',
+      mbArtistId: '46a6fac0-2e14-4214-b08e-1db1c4c01c6c',
+    },
+  ],
+  [
+    'iron & wine',
+    {
+      canonicalName: 'Iron & Wine',
+      mbArtistId: 'a0327dc2-dc76-44d5-aec6-47cd2dff1469',
+    },
+  ],
+  [
+    'belle & sebastian',
+    {
+      canonicalName: 'Belle & Sebastian',
+      mbArtistId: 'e5c7b94f-e264-473c-bb0f-37c85d4d5c70',
+    },
+  ],
+  [
+    'angus & julia stone',
+    {
+      canonicalName: 'Angus & Julia Stone',
+      mbArtistId: 'f4b8287c-6471-41f3-b9b9-a9f5bc9266aa',
+    },
+  ],
+  [
+    'sly & the family stone',
+    {
+      canonicalName: 'Sly & The Family Stone',
+      mbArtistId: '72c536dc-7137-4477-a521-567eeb840fa8',
+    },
+  ],
+  [
+    'ike & tina turner',
+    {
+      canonicalName: 'Ike & Tina Turner',
+      mbArtistId: '986645ce-32d0-42ba-999a-7faf2603aa7e',
+    },
+  ],
+  [
+    'emerson, lake & palmer',
+    {
+      canonicalName: 'Emerson, Lake & Palmer',
+      mbArtistId: 'f9133039-84a6-4c36-a9b9-e08328e27c69',
+    },
+  ],
+  [
+    'of mice & men',
+    {
+      canonicalName: 'Of Mice & Men',
+      mbArtistId: 'd3895d1e-260a-4a5f-b444-848469f2814b',
+    },
+  ],
+  [
+    'tiga & zyntherius',
+    {
+      canonicalName: 'Tiga & Zyntherius',
+      mbArtistId: '89b0e57f-710c-4a62-8421-c8f68f7f7d3a',
     },
   ],
 ]);
@@ -122,18 +213,17 @@ export function extractCanonicalAlbumArtist(
     };
   }
 
-  // If the full string itself already has a verified MBID and contains &, ,, vs., protect it
+  // If the full string itself already has a verified standalone MusicBrainz Artist ID
+  // and contains &, ,, or vs., never split it (backend only assigns mbArtistId for single artist credits).
   if (mbArtistId && /[&,]|\bvs\.?\b/i.test(withoutFeat)) {
     const knownByMbid = Array.from(PROTECTED_MBID_ARTISTS.values()).find(
       (entry) => entry.mbArtistId === mbArtistId
     );
-    if (knownByMbid) {
-      return {
-        canonical: knownByMbid.canonicalName,
-        wasProtectedBand: true,
-        strippedFeature,
-      };
-    }
+    return {
+      canonical: knownByMbid ? knownByMbid.canonicalName : withoutFeat,
+      wasProtectedBand: true,
+      strippedFeature,
+    };
   }
 
   // Step 3: Split "&", ",", "vs." only if NOT a protected standalone artist

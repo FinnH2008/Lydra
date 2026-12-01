@@ -14,7 +14,7 @@ import {
   PipelineConfig,
   QualityTier,
   TrackClassification,
-} from '../types/tonarchiv';
+} from '../types/lydra';
 import {
   ArtistResolutionOverrides,
   buildArtistClusters,
@@ -27,6 +27,7 @@ import {
   ensureUniqueRelativePaths,
   isLosslessCodec,
   isWavCodec,
+  sanitizePathSegment,
   sanitizeRelativePath,
 } from './codecAndSanitizer';
 
@@ -458,45 +459,189 @@ export function buildDuplicateGroups(
   trackCanonicalArtist: Map<string, string>,
   overrides: DuplicateOverrides = { decisions: {}, selectedOriginals: {} }
 ): DuplicateGroup[] {
+  const n = tracks.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const rank = new Uint8Array(n);
+  const reasonPriority: Record<DuplicateMatchReason, number> = {
+    mb_recording_id: 3,
+    acoustid_fingerprint: 2,
+    normalized_title_artist_duration: 1,
+  };
+  const componentReason: DuplicateMatchReason[] = new Array(n).fill(
+    'normalized_title_artist_duration'
+  );
+
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let cur = x;
+    while (parent[cur] !== r) {
+      const nxt = parent[cur];
+      parent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+
+  const union = (a: number, b: number, reason: DuplicateMatchReason): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) {
+      if (reasonPriority[reason] > reasonPriority[componentReason[ra]]) {
+        componentReason[ra] = reason;
+      }
+      return;
+    }
+    const bestReason =
+      reasonPriority[reason] >= reasonPriority[componentReason[ra]] &&
+      reasonPriority[reason] >= reasonPriority[componentReason[rb]]
+        ? reason
+        : reasonPriority[componentReason[ra]] >= reasonPriority[componentReason[rb]]
+          ? componentReason[ra]
+          : componentReason[rb];
+
+    if (rank[ra] < rank[rb]) {
+      parent[ra] = rb;
+      componentReason[rb] = bestReason;
+    } else if (rank[ra] > rank[rb]) {
+      parent[rb] = ra;
+      componentReason[ra] = bestReason;
+    } else {
+      parent[rb] = ra;
+      rank[ra] += 1;
+      componentReason[ra] = bestReason;
+    }
+  };
+
+  const byMbRecording = new Map<string, number[]>();
+  const byAcoustId = new Map<string, number[]>();
+  const byNormNonDj = new Map<string, number[]>();
+  const byNormDj = new Map<string, number[]>();
+
+  for (let i = 0; i < n; i++) {
+    const track = tracks[i];
+    const cls = classifications.get(track.id)?.classification ?? 'album_track';
+    const isDj = cls === 'dj_remix';
+    const normTitle = normalizeTitleForMatch(track.title || track.originalTags?.title);
+    const normArtist = normalizeArtistExact(track.artist || track.originalTags?.artist);
+
+    if (isDj) {
+      // DJ-Remixes ONLY match another DJ-Remix with identical full title (incl. remix suffix) + duration ±2s
+      if (normArtist && normTitle) {
+        const key = `${normArtist}::${normTitle}`;
+        const list = byNormDj.get(key) ?? [];
+        list.push(i);
+        byNormDj.set(key, list);
+      }
+      continue;
+    }
+
+    if (track.mbRecordingId) {
+      const list = byMbRecording.get(track.mbRecordingId) ?? [];
+      list.push(i);
+      byMbRecording.set(track.mbRecordingId, list);
+    }
+    if (track.acoustidId) {
+      const list = byAcoustId.get(track.acoustidId) ?? [];
+      list.push(i);
+      byAcoustId.set(track.acoustidId, list);
+    }
+    if (normArtist && normTitle) {
+      const key = `${normArtist}::${normTitle}`;
+      const list = byNormNonDj.get(key) ?? [];
+      list.push(i);
+      byNormNonDj.set(key, list);
+    }
+  }
+
+  for (const idxs of byMbRecording.values()) {
+    for (let k = 1; k < idxs.length; k++) {
+      union(idxs[0], idxs[k], 'mb_recording_id');
+    }
+  }
+
+  for (const idxs of byAcoustId.values()) {
+    for (let k = 1; k < idxs.length; k++) {
+      const t0 = tracks[idxs[0]];
+      const tk = tracks[idxs[k]];
+      if (t0.mbRecordingId && tk.mbRecordingId && t0.mbRecordingId !== tk.mbRecordingId) {
+        continue;
+      }
+      union(idxs[0], idxs[k], 'acoustid_fingerprint');
+    }
+  }
+
+  const unionByDurationWindow = (groupMap: Map<string, number[]>, checkMbConflict: boolean) => {
+    for (const idxs of groupMap.values()) {
+      if (idxs.length < 2) continue;
+      const sorted = [...idxs].sort((a, b) => (tracks[a].durationSec || 0) - (tracks[b].durationSec || 0));
+      for (let i = 0; i < sorted.length; i++) {
+        const idxA = sorted[i];
+        const tA = tracks[idxA];
+        const durA = tA.durationSec || 0;
+        for (let j = i + 1; j < sorted.length; j++) {
+          const idxB = sorted[j];
+          const tB = tracks[idxB];
+          const durB = tB.durationSec || 0;
+          if (durB - durA > 2) break;
+          if (
+            checkMbConflict &&
+            tA.mbRecordingId &&
+            tB.mbRecordingId &&
+            tA.mbRecordingId !== tB.mbRecordingId
+          ) {
+            continue;
+          }
+          union(idxA, idxB, 'normalized_title_artist_duration');
+        }
+      }
+    }
+  };
+
+  unionByDurationWindow(byNormNonDj, true);
+  unionByDurationWindow(byNormDj, false);
+
+  const components = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const list = components.get(r) ?? [];
+    list.push(i);
+    components.set(r, list);
+  }
+
   const buckets = new Map<
     string,
     { reason: DuplicateMatchReason; tracks: AudioTrack[] }
   >();
 
-  for (const track of tracks) {
-    const cls = classifications.get(track.id)?.classification ?? 'album_track';
-    const isDj = cls === 'dj_remix';
+  for (const [root, idxs] of components) {
+    if (idxs.length < 2) continue;
+    const compTracks = idxs.map((i) => tracks[i]);
+    const reason = componentReason[root];
+    const isDjBucket =
+      (classifications.get(compTracks[0].id)?.classification ?? 'album_track') === 'dj_remix';
+    const firstMb = compTracks.find((t) => t.mbRecordingId)?.mbRecordingId;
+    const firstAcoust = compTracks.find((t) => t.acoustidId)?.acoustidId;
+    const normTitle = normalizeTitleForMatch(
+      compTracks[0].title || compTracks[0].originalTags?.title
+    );
+    const normArtist = normalizeArtistExact(
+      compTracks[0].artist || compTracks[0].originalTags?.artist
+    );
+    const minDur = Math.min(...compTracks.map((t) => Math.round(t.durationSec || 0)));
 
-    let key: string;
-    let reason: DuplicateMatchReason;
-
-    if (isDj) {
-      // DJ-Remixes ONLY match another DJ-Remix with identical full title (incl. remix suffix) + duration ±2s
-      const normFullTitle = normalizeTitleForMatch(track.title || track.originalTags?.title);
-      const normArtist = normalizeArtistExact(track.artist || track.originalTags?.artist);
-      const durBucket = Math.round((track.durationSec || 0) / 2);
-      key = `dj:${normArtist}::${normFullTitle}::${durBucket}`;
-      reason = 'normalized_title_artist_duration';
-    } else if (track.mbRecordingId) {
-      key = `mb:${track.mbRecordingId}`;
-      reason = 'mb_recording_id';
-    } else if (track.acoustidId) {
-      key = `acoustid:${track.acoustidId}`;
-      reason = 'acoustid_fingerprint';
+    let bucketKey: string;
+    if (isDjBucket) {
+      bucketKey = `dj:${normArtist}::${normTitle}::${minDur}`;
+    } else if (firstMb) {
+      bucketKey = `mb:${firstMb}`;
+    } else if (firstAcoust) {
+      bucketKey = `acoustid:${firstAcoust}`;
     } else {
-      const normTitle = normalizeTitleForMatch(track.title || track.originalTags?.title);
-      const normArtist = normalizeArtistExact(track.artist || track.originalTags?.artist);
-      const durBucket = Math.round((track.durationSec || 0) / 2);
-      key = `fallback:${normArtist}::${normTitle}::${durBucket}`;
-      reason = 'normalized_title_artist_duration';
+      bucketKey = `fallback:${normArtist}::${normTitle}::${minDur}`;
     }
 
-    const existing = buckets.get(key);
-    if (existing) {
-      existing.tracks.push(track);
-    } else {
-      buckets.set(key, { reason, tracks: [track] });
-    }
+    buckets.set(bucketKey, { reason, tracks: compTracks });
   }
 
   const groups: DuplicateGroup[] = [];
@@ -651,19 +796,26 @@ export function evaluateLibraryPlan(
     duplicateOverrides
   );
 
-  // Map duplicate tracks that will move to _Duplikate/
+  // Map duplicate tracks:
+  // - duplicateGroupTrackMap tracks all pending/confirmed duplicate candidates (for UI badges/linking)
+  // - duplicateMoveTrackMap ONLY moves tracks whose group was explicitly confirmed (or manually assigned as duplicate)
+  const duplicateGroupTrackMap = new Map<string, string>(); // trackId -> groupId
   const duplicateMoveTrackMap = new Map<string, string>(); // trackId -> groupId
   for (const group of duplicateGroups) {
     if (group.scope === 'cross_album_notice' || group.decision === 'keep_both') continue;
     for (const tid of group.trackIds) {
       if (tid !== group.selectedOriginalId) {
-        duplicateMoveTrackMap.set(tid, group.id);
+        duplicateGroupTrackMap.set(tid, group.id);
+        if (group.decision === 'confirmed') {
+          duplicateMoveTrackMap.set(tid, group.id);
+        }
       }
     }
   }
   // Manual duplicate assignment on review tracks
   for (const track of tracks) {
     if (track.manualAssignment === 'duplicate') {
+      duplicateGroupTrackMap.set(track.id, 'manual-duplicate');
       duplicateMoveTrackMap.set(track.id, 'manual-duplicate');
     }
   }
@@ -734,7 +886,7 @@ export function evaluateLibraryPlan(
 
     const hasOpenArtistConflict = trackHasOpenConflict.get(track.id) ?? false;
     const isDuplicateToMove = duplicateMoveTrackMap.has(track.id);
-    const duplicateGroupId = duplicateMoveTrackMap.get(track.id) ?? null;
+    const duplicateGroupId = duplicateGroupTrackMap.get(track.id) ?? null;
 
     const albumKey = track.matchedRelease?.releaseId
       ? `rel:${track.matchedRelease.releaseId}`
@@ -748,31 +900,43 @@ export function evaluateLibraryPlan(
     const isMixedAlbum =
       clsInfo.classification === 'album_track' && !track.isLooseFile && Boolean(albumMeta?.isMixed);
 
+    const mixedAlbumManualReview =
+      isMixedAlbum &&
+      config.mixedAlbumStrategy === 'manual_review' &&
+      track.manualAssignment === 'none';
+
+    const effectiveClassification: TrackClassification = mixedAlbumManualReview
+      ? 'review_low_confidence'
+      : clsInfo.classification;
+
     const isReview =
-      clsInfo.classification === 'review_low_confidence' ||
-      clsInfo.classification === 'review_no_release_match';
+      effectiveClassification === 'review_low_confidence' ||
+      effectiveClassification === 'review_no_release_match';
 
     // Determine Mode 2 tagging behavior
     const willSkipInMode2 =
       hasOpenArtistConflict ||
       isReview ||
       ((track.acoustidConfidence ?? 0) < config.confidenceThreshold &&
-        clsInfo.classification !== 'dj_remix' &&
+        effectiveClassification !== 'dj_remix' &&
         track.manualAssignment === 'none');
 
     let skipMode2Reason: string | null = null;
     if (hasOpenArtistConflict) {
       skipMode2Reason = 'Offener Künstlerkonflikt (needs_review) — in Modus 2 übersprungen.';
+    } else if (mixedAlbumManualReview) {
+      skipMode2Reason =
+        'Gemischtes Album (Lossless + Lossy) — laut Strategie „Manuelle Prüfung“ für Review markiert.';
     } else if (isReview) {
       skipMode2Reason =
-        clsInfo.classification === 'review_no_release_match'
+        effectiveClassification === 'review_no_release_match'
           ? 'Kein sicheres Album-Release — bleibt im Review-Status ungetaggt.'
           : `Konfidenz unter ${Math.round(config.confidenceThreshold * 100)} % — Tags werden nicht überschrieben.`;
     }
 
     // DJ-Remix: Artist & Title NEVER overwritten; empty Key/BPM/ReplayGain/Cover enrichable when config ON
     const willEnrichRemixEmptyFields: string[] = [];
-    if (clsInfo.classification === 'dj_remix' && config.enrichRemixEmptyFields) {
+    if (effectiveClassification === 'dj_remix' && config.enrichRemixEmptyFields) {
       if (!track.originalTags?.key && config.enableEssentia && config.essentiaAvailable) {
         willEnrichRemixEmptyFields.push('Key');
       }
@@ -797,7 +961,7 @@ export function evaluateLibraryPlan(
     }
 
     const willOverwriteCoreTags =
-      !willSkipInMode2 && clsInfo.classification !== 'dj_remix' && !isDuplicateToMove;
+      !willSkipInMode2 && effectiveClassification !== 'dj_remix' && !isDuplicateToMove;
 
     const wavMediaSkipped = isWavCodec(track.codec, track.extension) && !config.wavEmbedMedia;
 
@@ -810,7 +974,7 @@ export function evaluateLibraryPlan(
       ? String(track.trackNumber).padStart(2, '0')
       : '';
     const fileStem =
-      clsInfo.classification === 'dj_remix'
+      effectiveClassification === 'dj_remix'
         ? `${track.originalTags?.artist || track.artist || 'Unbekannt'} - ${track.originalTags?.title || track.title || 'Unbekannt'}`
         : paddedTrack
           ? `${paddedTrack} - ${track.title || 'Unbekannt'}`
@@ -848,7 +1012,7 @@ export function evaluateLibraryPlan(
         sanitizedChanged = san.changed;
         tooLong = san.tooLong;
       }
-    } else if (clsInfo.classification === 'dj_remix') {
+    } else if (effectiveClassification === 'dj_remix') {
       const djArtist = track.originalTags?.albumArtist || resolvedAlbumArtist;
       const segments =
         config.djRemixLayout === 'root_folder'
@@ -867,10 +1031,15 @@ export function evaluateLibraryPlan(
             ? ['Lossy', 'Low-Quality']
             : ['Lossy'];
 
-      const albumFolder = track.year ? `${track.year} - ${track.album}` : track.album;
+      const cleanAlbum = (track.album || '').trim();
+      const albumFolder = cleanAlbum
+        ? track.year
+          ? `${track.year} - ${cleanAlbum}`
+          : cleanAlbum
+        : 'Singles & Lose Tracks';
       const segments = track.compilationFlag
         ? [...rootSegments, 'Various Artists', albumFolder]
-        : track.isLooseFile
+        : track.isLooseFile || !cleanAlbum
           ? [...rootSegments, resolvedAlbumArtist, 'Singles & Lose Tracks']
           : [...rootSegments, resolvedAlbumArtist, albumFolder];
 
@@ -888,7 +1057,7 @@ export function evaluateLibraryPlan(
         codecQuality,
         albumQuality,
         isMixedAlbum,
-        classification: clsInfo.classification,
+        classification: effectiveClassification,
         resolvedAlbumArtist,
         hasOpenArtistConflict,
         willSkipInMode2,
@@ -975,9 +1144,13 @@ export function evaluateLibraryPlan(
 
   const evaluatedCompanions = companions.map((c) => {
     const targetDir = sourceDirToTargetDir.get(c.sourceDir);
+    const dotIdx = c.fileName.lastIndexOf('.');
+    const rawStem = dotIdx > 0 ? c.fileName.slice(0, dotIdx) : c.fileName;
+    const ext = dotIdx > 0 ? c.fileName.slice(dotIdx) : '';
+    const safeFileName = `${sanitizePathSegment(rawStem).value}${ext}`;
     return {
       ...c,
-      targetPath: config.moveCompanionFiles && targetDir ? `${targetDir}/${c.fileName}` : null,
+      targetPath: config.moveCompanionFiles && targetDir ? `${targetDir}/${safeFileName}` : null,
     };
   });
 

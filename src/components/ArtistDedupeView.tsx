@@ -1,6 +1,6 @@
 import { AlertTriangle, Check, Disc3, Shield } from 'lucide-react';
 import { useState } from 'react';
-import { ArtistCluster, ArtistClusterStatus } from '../types/tonarchiv';
+import { ArtistCluster, ArtistClusterStatus } from '../types/lydra';
 
 interface ArtistDedupeViewProps {
   clusters: ArtistCluster[];
