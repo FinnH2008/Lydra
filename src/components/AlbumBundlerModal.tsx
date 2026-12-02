@@ -390,25 +390,35 @@ export function AlbumBundlerModal({
     >
       <div className="w-full sm:max-w-4xl h-[92vh] sm:h-[85vh] bg-studio-surface border border-studio-border sm:rounded-2xl rounded-t-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3.5 sm:px-6 sm:py-4 border-b border-studio-border flex items-start justify-between gap-3 bg-studio-bg/60 shrink-0">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <FolderKanban className="h-5 w-5 text-sky-400 shrink-0" />
-              <h2 className="font-display text-base sm:text-lg font-semibold text-slate-100">
-                Alben bündeln &amp; Vollständigkeit
-              </h2>
-              <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 tabular-nums">
-                {analysis.summary.completeCount} vollständig
-              </span>
-              {analysis.summary.mergeProposalCount > 0 && (
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 tabular-nums">
-                  {analysis.summary.mergeProposalCount} Bündel-Vorschläge
+        <div className="px-4 py-3.5 sm:px-6 sm:py-4 border-b border-studio-border flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 bg-studio-bg/60 shrink-0">
+          <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <FolderKanban className="h-5 w-5 text-sky-400 shrink-0" />
+                <h2 className="font-display text-base sm:text-lg font-semibold text-slate-100">
+                  Alben bündeln &amp; Vollständigkeit
+                </h2>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 tabular-nums">
+                  {analysis.summary.completeCount} vollständig
                 </span>
-              )}
+                {analysis.summary.mergeProposalCount > 0 && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 tabular-nums">
+                    {analysis.summary.mergeProposalCount} Vorschläge
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Führt verstreute Singles, Deluxe-Editionen &amp; Review-Tracks zusammen, zeigt vollständige Alben und erstellt eigene Alben.
+              </p>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Führt verstreute Singles, Deluxe-Editionen &amp; Review-Tracks zusammen, zeigt vollständige Alben und erstellt eigene Alben.
-            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Schließen"
+              className="sm:hidden h-9 w-9 rounded-xl border border-studio-border bg-studio-bg text-slate-400 hover:text-slate-100 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {backendConnected && onDeepScanAlbums && (
@@ -419,12 +429,13 @@ export function AlbumBundlerModal({
                   setBusyKey('__deepscan__');
                   try {
                     await onDeepScanAlbums();
+                    onClose();
                   } finally {
                     setBusyKey(null);
                   }
                 }}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-sky-400/40 bg-sky-400/12 text-sky-200 text-xs font-semibold hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                title="Lädt fehlende Katalog-Tracklisten & Tracknummern für alle Alben nach"
+                className="w-full sm:w-auto min-h-[40px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-sky-400/40 bg-sky-400/12 text-sky-200 text-xs font-semibold hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                title="Lädt fehlende Katalog-Tracklisten & Tracknummern für alle Alben nach (mit Live-Fortschritt & ETA)"
               >
                 {busyKey === '__deepscan__' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -438,7 +449,7 @@ export function AlbumBundlerModal({
               type="button"
               onClick={onClose}
               aria-label="Schließen"
-              className="h-9 w-9 rounded-xl border border-studio-border bg-studio-bg text-slate-400 hover:text-slate-100 hover:border-slate-500 inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex h-9 w-9 rounded-xl border border-studio-border bg-studio-bg text-slate-400 hover:text-slate-100 hover:border-slate-500 items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>

@@ -7119,124 +7119,172 @@ async def api_albums_lookup_catalog(req: AlbumCatalogLookupRequest) -> Dict[str,
     return {"found": True, "bundle": bundle}
 
 
-@app.post("/api/albums/deep-scan")
-async def api_albums_deep_scan() -> Dict[str, Any]:
-    """Deep-Scan fuer alle Alben: laedt fehlende Katalog-Tracklisten (iTunes/Deezer) nach und verknuepft Tracknummern & Cover."""
-    if _is_job_running():
-        raise HTTPException(
-            status_code=409,
-            detail="Eine Hintergrund-Aufgabe laeuft gerade. Bitte kurz warten.",
-        )
-    state = await asyncio.to_thread(load_persisted_state)
-    if not state or not isinstance(state.get("tracks"), list):
-        return {"scannedAlbums": 0, "resolvedAlbums": 0, "updatedTracks": 0}
-
-    tracks: List[Dict[str, Any]] = state["tracks"]
-    # Gruppiere nach (norm_artist, norm_base_album) fuer alle Alben ohne vollstaendige Trackliste
-    album_groups: Dict[Tuple[str, str], List[int]] = {}
-    sample_meta: Dict[Tuple[str, str], Tuple[str, str]] = {}
-
-    for idx, t in enumerate(tracks):
-        if not isinstance(t, dict):
-            continue
-        rel = t.get("matchedRelease") if isinstance(t.get("matchedRelease"), dict) else None
-        raw_alb = str((rel.get("title") if rel else None) or t.get("album") or "").strip()
-        raw_art = str(
-            (rel.get("albumArtist") if rel else None)
-            or t.get("albumArtist")
-            or t.get("artist")
-            or ""
-        ).strip()
-        if not raw_alb or _is_unknown_artist(raw_art):
-            continue
-        clean_alb = _clean_query_title(raw_alb) or raw_alb
-        key = (_norm_cmp(raw_art), _norm_cmp(clean_alb))
-        if not key[0] or not key[1]:
-            continue
-        album_groups.setdefault(key, []).append(idx)
-        if key not in sample_meta:
-            sample_meta[key] = (raw_art, raw_alb)
-
-    # Nur Alben scannen, die >= 2 Tracks haben und noch keine volle Trackliste (>= 2 Eintraege) besitzen
-    jobs: List[Tuple[Tuple[str, str], str, str, List[int]]] = []
-    for key, idxs in album_groups.items():
-        if len(idxs) < 2:
-            continue
-        has_full_tl = any(
-            isinstance(tracks[i].get("matchedRelease"), dict)
-            and len(tracks[i]["matchedRelease"].get("tracklist") or []) >= 2
-            for i in idxs
-        )
-        if not has_full_tl:
-            art, alb = sample_meta[key]
-            jobs.append((key, art, alb, idxs))
-
-    if not jobs:
-        return {"scannedAlbums": 0, "resolvedAlbums": 0, "updatedTracks": 0}
-
-    resolved_albums = 0
-    updated_tracks = 0
-
-    async def _scan_one(_pos: int, job: Tuple[Tuple[str, str], str, str, List[int]]) -> None:
-        nonlocal resolved_albums, updated_tracks
-        _key, art, alb, idxs = job
-        bundle = await _resolve_album_release_cached(
-            art, alb, expected_track_count=len(idxs), force_refresh=True
-        )
-        if not bundle or not isinstance(bundle.get("release"), dict):
+async def _run_albums_deep_scan_job() -> None:
+    """Hintergrund-Deep-Scan fuer alle Alben mit Live-Fortschritt & ETA."""
+    global queue_state
+    _mark_queue_resumed()
+    try:
+        state = await asyncio.to_thread(load_persisted_state)
+        if not state or not isinstance(state.get("tracks"), list):
+            queue_state = QueueStatus(activeMode="rescan_review", status="completed")
             return
-        resolved_albums += 1
-        rel = bundle["release"]
-        cov_url = str(bundle.get("coverUrl") or "").strip()
-        cov_src = str(bundle.get("coverSource") or "Apple Music / iTunes")
-        for ti in idxs:
-            trk = tracks[ti]
-            orig_blob = " ".join(
-                str(x or "")
-                for x in (
-                    trk.get("artist"),
-                    trk.get("title"),
-                    trk.get("album"),
-                    trk.get("fileName"),
-                )
-            )
-            if _detect_speed_reverb_variants(orig_blob):
+
+        tracks: List[Dict[str, Any]] = state["tracks"]
+        album_groups: Dict[Tuple[str, str], List[int]] = {}
+        sample_meta: Dict[Tuple[str, str], Tuple[str, str]] = {}
+
+        for idx, t in enumerate(tracks):
+            if not isinstance(t, dict):
                 continue
-            m = _match_track_against_album_bundle(trk, bundle, orig_blob)
-            trk["matchedRelease"] = dict(rel)
-            if rel.get("year") and not trk.get("year"):
-                trk["year"] = str(rel["year"])[:4]
-            if cov_url and not (isinstance(trk.get("cover"), dict) and trk["cover"].get("imageUrl")):
-                trk["cover"] = {
-                    **(trk.get("cover") or {}),
-                    "status": "fetched",
-                    "source": cov_src,
-                    "resolution": "<= 1200 px",
-                    "imageUrl": cov_url,
-                }
-            if m is not None:
-                sc, item = m
-                trk["acoustidConfidence"] = max(float(trk.get("acoustidConfidence") or 0.0), sc)
-                if item.get("position"):
-                    pos = int(item["position"])
-                    trk["trackNumber"] = str(pos).zfill(2)
-                    trk["matchedReleaseTrackPos"] = pos
-            updated_tracks += 1
+            rel = t.get("matchedRelease") if isinstance(t.get("matchedRelease"), dict) else None
+            raw_alb = str((rel.get("title") if rel else None) or t.get("album") or "").strip()
+            raw_art = str(
+                (rel.get("albumArtist") if rel else None)
+                or t.get("albumArtist")
+                or t.get("artist")
+                or ""
+            ).strip()
+            if not raw_alb or _is_unknown_artist(raw_art):
+                continue
+            clean_alb = _clean_query_title(raw_alb) or raw_alb
+            key = (_norm_cmp(raw_art), _norm_cmp(clean_alb))
+            if not key[0] or not key[1]:
+                continue
+            album_groups.setdefault(key, []).append(idx)
+            if key not in sample_meta:
+                sample_meta[key] = (raw_art, raw_alb)
 
-    await _run_parallel_workers(jobs, _scan_one, concurrency=ANALYZE_CONCURRENCY)
+        jobs: List[Tuple[Tuple[str, str], str, str, List[int]]] = []
+        for key, idxs in album_groups.items():
+            if len(idxs) < 2:
+                continue
+            has_full_tl = any(
+                isinstance(tracks[i].get("matchedRelease"), dict)
+                and len(tracks[i]["matchedRelease"].get("tracklist") or []) >= 2
+                for i in idxs
+            )
+            if not has_full_tl:
+                art, alb = sample_meta[key]
+                jobs.append((key, art, alb, idxs))
 
-    if updated_tracks > 0:
-        state["tracks"] = tracks
-        await asyncio.to_thread(save_persisted_state, state)
+        total_jobs = len(jobs)
+        queue_state = QueueStatus(
+            activeMode="rescan_review",
+            status="running" if total_jobs > 0 else "completed",
+            processedCount=0,
+            totalCount=total_jobs,
+            errorCount=0,
+            cacheHitCount=0,
+            etaSeconds=0,
+            currentTrackLabel=f"Album-Deep-Scan: {total_jobs} Alben …" if total_jobs > 0 else "",
+            checkpointIndex=0,
+            errors=[],
+        )
+        if total_jobs == 0:
+            return
+
+        print(f"[Lydra] Album-Deep-Scan gestartet ({total_jobs} Alben, {ANALYZE_CONCURRENCY} parallele Worker).", flush=True)
+        eta_tracker = _EtaTracker(alpha=0.25)
+        eta_tracker.mark_step_start()
+        state_save_lock = asyncio.Lock()
+        done_count = 0
+        resolved_albums = 0
+        updated_tracks = 0
+
+        async def _scan_one(_pos: int, job: Tuple[Tuple[str, str], str, str, List[int]]) -> None:
+            nonlocal done_count, resolved_albums, updated_tracks
+            _key, art, alb, idxs = job
+            queue_state.currentTrackLabel = f"Deep-Scan: {art} — {alb}"
+            bundle = await _resolve_album_release_cached(
+                art, alb, expected_track_count=len(idxs), force_refresh=True
+            )
+            if bundle and isinstance(bundle.get("release"), dict):
+                resolved_albums += 1
+                rel = bundle["release"]
+                cov_url = str(bundle.get("coverUrl") or "").strip()
+                cov_src = str(bundle.get("coverSource") or "Apple Music / iTunes")
+                for ti in idxs:
+                    trk = tracks[ti]
+                    orig_blob = " ".join(
+                        str(x or "")
+                        for x in (
+                            trk.get("artist"),
+                            trk.get("title"),
+                            trk.get("album"),
+                            trk.get("fileName"),
+                        )
+                    )
+                    if _detect_speed_reverb_variants(orig_blob):
+                        continue
+                    m = _match_track_against_album_bundle(trk, bundle, orig_blob)
+                    trk["matchedRelease"] = dict(rel)
+                    if rel.get("year") and not trk.get("year"):
+                        trk["year"] = str(rel["year"])[:4]
+                    if cov_url and not (isinstance(trk.get("cover"), dict) and trk["cover"].get("imageUrl")):
+                        trk["cover"] = {
+                            **(trk.get("cover") or {}),
+                            "status": "fetched",
+                            "source": cov_src,
+                            "resolution": "<= 1200 px",
+                            "imageUrl": cov_url,
+                        }
+                    if m is not None:
+                        sc, item = m
+                        trk["acoustidConfidence"] = max(float(trk.get("acoustidConfidence") or 0.0), sc)
+                        if item.get("position"):
+                            pos = int(item["position"])
+                            trk["trackNumber"] = str(pos).zfill(2)
+                            trk["matchedReleaseTrackPos"] = pos
+                    updated_tracks += 1
+
+            done_count += 1
+            queue_state.processedCount = done_count
+            queue_state.checkpointIndex = done_count
+            queue_state.etaSeconds = eta_tracker.record_progress(done_count, total_jobs)
+            if done_count % 5 == 0 or done_count == total_jobs:
+                async with state_save_lock:
+                    state["tracks"] = tracks
+                    await asyncio.to_thread(save_persisted_state, {**state, "tracks": list(tracks)})
+
+        await _run_parallel_workers(jobs, _scan_one, concurrency=ANALYZE_CONCURRENCY)
+
+        if updated_tracks > 0:
+            state["tracks"] = tracks
+            await asyncio.to_thread(save_persisted_state, state)
+        queue_state.status = "completed"
+        queue_state.etaSeconds = 0
+        queue_state.currentTrackLabel = ""
         print(
-            f"[Lydra] Album-Deep-Scan abgeschlossen: {resolved_albums}/{len(jobs)} Alben aufgeloest ({updated_tracks} Tracks aktualisiert).",
+            f"[Lydra] Album-Deep-Scan abgeschlossen: {resolved_albums}/{total_jobs} Alben aufgeloest ({updated_tracks} Tracks aktualisiert).",
             flush=True,
         )
+    except Exception as exc:
+        queue_state.status = "error"
+        queue_state.currentTrackLabel = f"Deep-Scan-Fehler: {exc}"
+        print(f"[Lydra] Fehler beim Album-Deep-Scan: {exc}", flush=True)
 
+
+@app.post("/api/albums/deep-scan")
+async def api_albums_deep_scan() -> Dict[str, Any]:
+    """Startet den Album-Deep-Scan im Hintergrund mit Live-Fortschritt und ETA."""
+    global active_task, queue_state
+    if _is_job_running():
+        return {
+            "started": False,
+            "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
+            "queue": asdict(queue_state),
+        }
+    pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="rescan_review",
+        status="running",
+        currentTrackLabel="Starte Album-Deep-Scan …",
+    )
+    active_task = asyncio.create_task(_run_albums_deep_scan_job())
     return {
-        "scannedAlbums": len(jobs),
-        "resolvedAlbums": resolved_albums,
-        "updatedTracks": updated_tracks,
+        "started": True,
+        "mode": "deep_scan",
+        "queue": asdict(queue_state),
     }
 
 

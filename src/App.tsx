@@ -1206,26 +1206,27 @@ export default function App() {
       showToast('Es läuft bereits eine Hintergrund-Aufgabe. Bitte kurz warten.');
       return;
     }
-    showToast('Album-Deep-Scan läuft — lade fehlende Katalog-Tracklisten …');
     const res = await postBackendAction<{
-      scannedAlbums?: number;
-      resolvedAlbums?: number;
-      updatedTracks?: number;
+      started?: boolean;
+      reason?: string;
+      queue?: BackgroundQueueState;
     }>(backendUrl, '/api/albums/deep-scan', {});
     if (!res.ok) {
       showToast(`Album-Deep-Scan fehlgeschlagen: ${res.error}`);
       return;
     }
-    await checkAndLoadBackend(backendUrl, true);
-    const resolved = res.data.resolvedAlbums ?? 0;
-    const scanned = res.data.scannedAlbums ?? 0;
-    const updated = res.data.updatedTracks ?? 0;
-    showToast(
-      scanned === 0
-        ? 'Alle Alben haben bereits vollständige Katalog-Tracklisten.'
-        : `Album-Deep-Scan: ${resolved}/${scanned} Alben aufgelöst (${updated} Tracks aktualisiert).`
-    );
-  }, [backendConnected, backendUrl, checkAndLoadBackend, queue.status, showToast]);
+    if (res.data.started === false) {
+      showToast(res.data.reason || 'Album-Deep-Scan konnte nicht gestartet werden.');
+      return;
+    }
+    if (res.data.queue) {
+      setQueue(res.data.queue);
+    } else {
+      const q = await fetchBackendQueue(backendUrl);
+      if (q) setQueue(q);
+    }
+    showToast('Album-Deep-Scan im Hintergrund gestartet — Live-Fortschritt & Restzeit siehst du oben.');
+  }, [backendConnected, backendUrl, queue.status, showToast]);
 
   const handleBundleAlbum = useCallback(
     async (payload: BundleAlbumPayload): Promise<boolean> => {
