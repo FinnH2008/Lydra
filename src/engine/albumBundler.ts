@@ -256,9 +256,7 @@ function computeTracklistCompleteness(
 
   const clampedOwned = Math.min(ownedUniqueCount, effectiveOfficialCount);
   const completionPercent = Math.round((clampedOwned / effectiveOfficialCount) * 100);
-  const isComplete =
-    clampedOwned >= effectiveOfficialCount &&
-    (officialTracklist.length < effectiveOfficialCount || missingTrackTitles.length === 0);
+  const isComplete = clampedOwned >= effectiveOfficialCount;
 
   const status: AlbumCompletenessStatus = isComplete
     ? 'complete'
@@ -271,7 +269,7 @@ function computeTracklistCompleteness(
     effectiveOfficialCount,
     completionPercent: isComplete ? 100 : Math.min(99, completionPercent),
     status,
-    missingTrackTitles,
+    missingTrackTitles: isComplete ? [] : missingTrackTitles,
     trackNumbersByTrackId,
   };
 }
@@ -419,8 +417,8 @@ export function analyzeAlbumBundleOpportunities(
         distinctAlbumLabels.length >= 2 ||
         hasReviewTracks);
 
-    // Show albums with >= 2 tracks OR any album that has an official tracklist with >= 2 tracks
-    if (bucket.tracks.length >= 2 || (comp.effectiveOfficialCount !== null && comp.effectiveOfficialCount >= 2)) {
+    // Nur echte Alben mit mindestens 2 vorhandenen Tracks anzeigen (keine 1-Song-Einzeltitel als "1/12 unvollstaendig")
+    if (bucket.tracks.length >= 2) {
       completenessList.push({
         key: bucket.key,
         albumArtist: bucket.albumArtist,
