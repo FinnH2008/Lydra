@@ -1228,6 +1228,47 @@ export default function App() {
     showToast('Album-Deep-Scan im Hintergrund gestartet — Live-Fortschritt & Restzeit siehst du oben.');
   }, [backendConnected, backendUrl, queue.status, showToast]);
 
+  const handleBundleAlbumsBatch = useCallback(
+    async (payloads: BundleAlbumPayload[]): Promise<boolean> => {
+      if (payloads.length === 0) return false;
+      if (queue.status === 'running' || queue.status === 'paused') {
+        showToast('Es läuft bereits eine Hintergrund-Aufgabe. Bitte kurz warten.');
+        return false;
+      }
+      if (!backendConnected) {
+        return false;
+      }
+      const res = await postBackendAction<{
+        started?: boolean;
+        reason?: string;
+        totalBundles?: number;
+        queue?: BackgroundQueueState;
+      }>(backendUrl, '/api/albums/bundle-batch', {
+        bundles: payloads,
+        config,
+      });
+      if (!res.ok) {
+        showToast(`Hintergrund-Bündelung fehlgeschlagen: ${res.error}`);
+        return false;
+      }
+      if (res.data.started === false) {
+        showToast(res.data.reason || 'Hintergrund-Bündelung konnte nicht gestartet werden.');
+        return false;
+      }
+      if (res.data.queue) {
+        setQueue(res.data.queue);
+      } else {
+        const q = await fetchBackendQueue(backendUrl);
+        if (q) setQueue(q);
+      }
+      showToast(
+        `Album-Bündelung (${payloads.length} ${payloads.length === 1 ? 'Album' : 'Alben'}) im Hintergrund gestartet — läuft auch weiter, wenn du die Seite schließt.`
+      );
+      return true;
+    },
+    [backendConnected, backendUrl, config, queue.status, showToast]
+  );
+
   const handleBundleAlbum = useCallback(
     async (payload: BundleAlbumPayload): Promise<boolean> => {
       if (payload.trackIds.length === 0) return false;
@@ -2267,6 +2308,7 @@ export default function App() {
           backupConfirmed={Boolean(journal.backupConfirmedAt)}
           queueBusy={queue.status === 'running' || queue.status === 'paused'}
           onBundleAlbum={handleBundleAlbum}
+          onBundleAlbumsBatch={handleBundleAlbumsBatch}
           onLookupCatalog={handleLookupAlbumCatalog}
           onDeepScanAlbums={handleDeepScanAlbums}
         />

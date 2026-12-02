@@ -5347,6 +5347,11 @@ class AlbumBundleRequest(BaseModel):
     config: Optional[Dict[str, Any]] = None
 
 
+class AlbumBundleBatchRequest(BaseModel):
+    bundles: List[AlbumBundleRequest] = []
+    config: Optional[Dict[str, Any]] = None
+
+
 _INBOX_TEMP_EXTS = {
     ".part",
     ".tmp",
@@ -7296,6 +7301,113 @@ async def api_albums_bundle(req: AlbumBundleRequest) -> Dict[str, Any]:
             status_code=409,
             detail="Eine Hintergrund-Aufgabe laeuft gerade. Bitte kurz warten, bis sie abgeschlossen ist.",
         )
+    return await _apply_album_bundle_core(req)
+
+
+async def _run_albums_bundle_batch_job(
+    bundles: List[AlbumBundleRequest],
+    req_cfg: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Buendelt 1 oder viele Alben im Hintergrund auf dem Server (laeuft weiter auch wenn der Browser geschlossen wird)."""
+    global queue_state
+    _mark_queue_resumed()
+    total_bundles = len(bundles)
+    queue_state = QueueStatus(
+        activeMode="move",
+        status="running" if total_bundles > 0 else "completed",
+        processedCount=0,
+        totalCount=total_bundles,
+        errorCount=0,
+        cacheHitCount=0,
+        etaSeconds=0,
+        currentTrackLabel=f"Buendle {total_bundles} Alben im Hintergrund …" if total_bundles > 0 else "",
+        checkpointIndex=0,
+        errors=[],
+    )
+    if total_bundles == 0:
+        return
+
+    print(f"[Lydra] Hintergrund-Album-Buendelung gestartet ({total_bundles} Alben).", flush=True)
+    eta_tracker = _EtaTracker(alpha=0.25)
+    eta_tracker.mark_step_start()
+    total_moved = 0
+    total_tagged = 0
+    try:
+        for idx, b_req in enumerate(bundles):
+            await pause_event.wait()
+            queue_state.currentTrackLabel = f"Buendle: {b_req.albumArtist} — {b_req.albumTitle}"
+            merged_req = b_req.model_copy(
+                update={"config": {**(req_cfg or {}), **(b_req.config or {})}}
+            )
+            try:
+                res = await _apply_album_bundle_core(merged_req)
+                total_tagged += int(res.get("taggedCount") or 0)
+                total_moved += int(res.get("movedCount") or 0)
+            except Exception as item_exc:
+                queue_state.errorCount += 1
+                queue_state.errors.append(
+                    {
+                        "id": f"bnd-err-{idx}",
+                        "stage": "Album-Bundler",
+                        "trackLabel": f"{b_req.albumArtist} — {b_req.albumTitle}",
+                        "message": str(item_exc),
+                        "recovered": True,
+                    }
+                )
+                if len(queue_state.errors) > 25:
+                    queue_state.errors = queue_state.errors[-25:]
+
+            done = idx + 1
+            queue_state.processedCount = done
+            queue_state.checkpointIndex = done
+            queue_state.etaSeconds = eta_tracker.record_progress(done, total_bundles)
+
+        queue_state.status = "completed"
+        queue_state.etaSeconds = 0
+        queue_state.currentTrackLabel = ""
+        print(
+            f"[Lydra] Hintergrund-Album-Buendelung abgeschlossen ({total_bundles} Alben, getaggt={total_tagged}, verschoben={total_moved}).",
+            flush=True,
+        )
+    except Exception as exc:
+        queue_state.status = "error"
+        queue_state.currentTrackLabel = f"Album-Buendelung-Fehler: {exc}"
+        print(f"[Lydra] Fehler bei Hintergrund-Album-Buendelung: {exc}", flush=True)
+
+
+@app.post("/api/albums/bundle-batch")
+async def api_albums_bundle_batch(req: AlbumBundleBatchRequest) -> Dict[str, Any]:
+    """Startet die Album-Buendelung im Hintergrund (laeuft weiter auch wenn die Seite geschlossen wird)."""
+    global active_task, queue_state
+    if _is_job_running():
+        return {
+            "started": False,
+            "reason": "Eine Hintergrund-Aufgabe laeuft bereits",
+            "queue": asdict(queue_state),
+        }
+    if not req.bundles:
+        return {"started": False, "reason": "Keine Alben zum Buendeln uebergeben."}
+
+    pause_event.set()
+    queue_state = QueueStatus(
+        activeMode="move",
+        status="running",
+        totalCount=len(req.bundles),
+        currentTrackLabel=f"Starte Hintergrund-Buendelung ({len(req.bundles)} Alben) …",
+    )
+    active_task = asyncio.create_task(
+        _run_albums_bundle_batch_job(req.bundles, req.config)
+    )
+    return {
+        "started": True,
+        "mode": "bundle_batch",
+        "totalBundles": len(req.bundles),
+        "queue": asdict(queue_state),
+    }
+
+
+async def _apply_album_bundle_core(req: AlbumBundleRequest) -> Dict[str, Any]:
+    """Kernlogik zum Buendeln eines Albums (mit Backup-Gate & Rollback-Journal)."""
 
     clean_album = str(req.albumTitle or "").strip()
     clean_artist = "Various Artists" if req.isCompilation else str(req.albumArtist or "").strip()

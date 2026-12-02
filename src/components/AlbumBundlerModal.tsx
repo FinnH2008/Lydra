@@ -63,6 +63,7 @@ interface AlbumBundlerModalProps {
   backupConfirmed: boolean;
   queueBusy: boolean;
   onBundleAlbum: (payload: BundleAlbumPayload) => Promise<boolean>;
+  onBundleAlbumsBatch?: (payloads: BundleAlbumPayload[]) => Promise<boolean>;
   onLookupCatalog?: (artist: string, album: string, expectedTrackCount: number) => Promise<CatalogLookupResult>;
   onDeepScanAlbums?: () => Promise<void>;
   initialTab?: 'proposals' | 'completeness' | 'create';
@@ -77,6 +78,7 @@ export function AlbumBundlerModal({
   backupConfirmed,
   queueBusy,
   onBundleAlbum,
+  onBundleAlbumsBatch,
   onLookupCatalog,
   onDeepScanAlbums,
   initialTab,
@@ -181,67 +183,78 @@ export function AlbumBundlerModal({
 
   if (!open) return null;
 
-  const handleApplyProposal = async (proposal: AlbumMergeProposal) => {
-    setBusyKey(proposal.key);
+  const submitPayloads = async (payloads: BundleAlbumPayload[], key: string) => {
+    setBusyKey(key);
     try {
-      await onBundleAlbum({
-        trackIds: proposal.trackIds,
-        albumTitle: proposal.albumTitle,
-        albumArtist: proposal.albumArtist,
-        year: proposal.year,
-        coverUrl: proposal.coverUrl || undefined,
-        isCompilation: proposal.isCompilation,
-        officialTrackCount: proposal.officialTrackCount ?? undefined,
-        officialTracklist: proposal.officialTracklist.length > 0 ? proposal.officialTracklist : undefined,
-        trackNumbersByTrackId: proposal.trackNumbersByTrackId,
-        applyNow: backendConnected && backupConfirmed,
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleApplyCompletenessBundle = async (item: AlbumCompletenessSummary) => {
-    setBusyKey(item.key);
-    try {
-      await onBundleAlbum({
-        trackIds: item.trackIds,
-        albumTitle: item.albumTitle,
-        albumArtist: item.albumArtist,
-        year: item.year,
-        coverUrl: item.coverUrl || undefined,
-        isCompilation: item.isCompilation,
-        officialTrackCount: item.officialTrackCount ?? undefined,
-        officialTracklist: item.officialTracklist.length > 0 ? item.officialTracklist : undefined,
-        trackNumbersByTrackId: item.trackNumbersByTrackId,
-        applyNow: backendConnected && backupConfirmed,
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleApplyAllProposals = async () => {
-    setBusyKey('__all__');
-    try {
-      for (const prop of analysis.mergeProposals) {
-        const ok = await onBundleAlbum({
-          trackIds: prop.trackIds,
-          albumTitle: prop.albumTitle,
-          albumArtist: prop.albumArtist,
-          year: prop.year,
-          coverUrl: prop.coverUrl || undefined,
-          isCompilation: prop.isCompilation,
-          officialTrackCount: prop.officialTrackCount ?? undefined,
-          officialTracklist: prop.officialTracklist.length > 0 ? prop.officialTracklist : undefined,
-          trackNumbersByTrackId: prop.trackNumbersByTrackId,
-          applyNow: backendConnected && backupConfirmed,
-        });
+      if (backendConnected && onBundleAlbumsBatch) {
+        const ok = await onBundleAlbumsBatch(payloads);
+        if (ok) onClose();
+        return;
+      }
+      for (const p of payloads) {
+        const ok = await onBundleAlbum(p);
         if (!ok) break;
       }
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleApplyProposal = async (proposal: AlbumMergeProposal) => {
+    await submitPayloads(
+      [
+        {
+          trackIds: proposal.trackIds,
+          albumTitle: proposal.albumTitle,
+          albumArtist: proposal.albumArtist,
+          year: proposal.year,
+          coverUrl: proposal.coverUrl || undefined,
+          isCompilation: proposal.isCompilation,
+          officialTrackCount: proposal.officialTrackCount ?? undefined,
+          officialTracklist:
+            proposal.officialTracklist.length > 0 ? proposal.officialTracklist : undefined,
+          trackNumbersByTrackId: proposal.trackNumbersByTrackId,
+          applyNow: backendConnected && backupConfirmed,
+        },
+      ],
+      proposal.key
+    );
+  };
+
+  const handleApplyCompletenessBundle = async (item: AlbumCompletenessSummary) => {
+    await submitPayloads(
+      [
+        {
+          trackIds: item.trackIds,
+          albumTitle: item.albumTitle,
+          albumArtist: item.albumArtist,
+          year: item.year,
+          coverUrl: item.coverUrl || undefined,
+          isCompilation: item.isCompilation,
+          officialTrackCount: item.officialTrackCount ?? undefined,
+          officialTracklist: item.officialTracklist.length > 0 ? item.officialTracklist : undefined,
+          trackNumbersByTrackId: item.trackNumbersByTrackId,
+          applyNow: backendConnected && backupConfirmed,
+        },
+      ],
+      item.key
+    );
+  };
+
+  const handleApplyAllProposals = async () => {
+    const allPayloads: BundleAlbumPayload[] = analysis.mergeProposals.map((prop) => ({
+      trackIds: prop.trackIds,
+      albumTitle: prop.albumTitle,
+      albumArtist: prop.albumArtist,
+      year: prop.year,
+      coverUrl: prop.coverUrl || undefined,
+      isCompilation: prop.isCompilation,
+      officialTrackCount: prop.officialTrackCount ?? undefined,
+      officialTracklist: prop.officialTracklist.length > 0 ? prop.officialTracklist : undefined,
+      trackNumbersByTrackId: prop.trackNumbersByTrackId,
+      applyNow: backendConnected && backupConfirmed,
+    }));
+    await submitPayloads(allPayloads, '__all__');
   };
 
   const toggleTrackSelection = (track: AudioTrack) => {
@@ -315,19 +328,23 @@ export function AlbumBundlerModal({
     if (selectedIds.size === 0 || !albumTitle.trim() || (!isCompilation && !albumArtist.trim())) {
       return;
     }
+    const payload: BundleAlbumPayload = {
+      trackIds: Array.from(selectedIds),
+      albumTitle: albumTitle.trim(),
+      albumArtist: isCompilation ? 'Various Artists' : albumArtist.trim(),
+      year: albumYear.trim() || undefined,
+      coverUrl: albumCoverUrl.trim() || undefined,
+      isCompilation,
+      officialTrackCount: catalogTrackCount,
+      officialTracklist: catalogTracklist.length > 0 ? catalogTracklist : undefined,
+      applyNow: backendConnected && backupConfirmed,
+    };
     setBusyKey('__manual__');
     try {
-      const ok = await onBundleAlbum({
-        trackIds: Array.from(selectedIds),
-        albumTitle: albumTitle.trim(),
-        albumArtist: isCompilation ? 'Various Artists' : albumArtist.trim(),
-        year: albumYear.trim() || undefined,
-        coverUrl: albumCoverUrl.trim() || undefined,
-        isCompilation,
-        officialTrackCount: catalogTrackCount,
-        officialTracklist: catalogTracklist.length > 0 ? catalogTracklist : undefined,
-        applyNow: backendConnected && backupConfirmed,
-      });
+      const ok =
+        backendConnected && onBundleAlbumsBatch
+          ? await onBundleAlbumsBatch([payload])
+          : await onBundleAlbum(payload);
       if (ok) {
         setSelectedIds(new Set());
         setAlbumTitle('');
@@ -337,6 +354,9 @@ export function AlbumBundlerModal({
         setCatalogTracklist([]);
         setCatalogTrackCount(undefined);
         setCatalogStatus(null);
+        if (backendConnected && onBundleAlbumsBatch) {
+          onClose();
+        }
       }
     } finally {
       setBusyKey(null);
