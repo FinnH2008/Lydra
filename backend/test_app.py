@@ -1107,6 +1107,32 @@ class LydraBackendTestCase(unittest.TestCase):
         self.assertLess(eta_after_spike, 1200)
         self.assertEqual(tracker.estimate(0), 0)
 
+    # 16. Parallel Worker Pool, MB Circuit-Breaker & Embedded Cover Skip
+    def test_parallel_workers_and_mb_circuit_breaker(self) -> None:
+        results: list[int] = []
+
+        async def slow_worker(_pos: int, item: int) -> None:
+            await asyncio.sleep(0.06)
+            results.append(item)
+
+        t0 = time.monotonic()
+        asyncio.run(lydra_app._run_parallel_workers([1, 2, 3, 4], slow_worker, concurrency=4))
+        elapsed = time.monotonic() - t0
+        self.assertEqual(sorted(results), [1, 2, 3, 4])
+        # 4 x 0.06s tasks in parallel must finish well under 0.20s (sequential would be >= 0.24s)
+        self.assertLess(elapsed, 0.20)
+
+        # Circuit breaker opens after 3 consecutive MB failures and resets on success
+        lydra_app._record_mb_result(True)
+        self.assertFalse(lydra_app._is_mb_circuit_open())
+        lydra_app._record_mb_result(False)
+        lydra_app._record_mb_result(False)
+        self.assertFalse(lydra_app._is_mb_circuit_open())
+        lydra_app._record_mb_result(False)
+        self.assertTrue(lydra_app._is_mb_circuit_open())
+        lydra_app._record_mb_result(True)
+        self.assertFalse(lydra_app._is_mb_circuit_open())
+
 
 if __name__ == "__main__":
     unittest.main()

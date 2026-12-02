@@ -762,12 +762,36 @@ class AsyncRateLimiter:
             self._last = time.monotonic()
 
 
+ANALYZE_CONCURRENCY = max(1, min(8, int(os.getenv("LYDRA_CONCURRENCY", "4") or "4")))
 mb_limiter = AsyncRateLimiter(1.05)
 discogs_limiter = AsyncRateLimiter(1.05)
 acoustid_limiter = AsyncRateLimiter(0.35)
-deezer_limiter = AsyncRateLimiter(0.25)
-itunes_limiter = AsyncRateLimiter(0.4)
-shazam_limiter = AsyncRateLimiter(1.4)
+deezer_limiter = AsyncRateLimiter(0.20)
+itunes_limiter = AsyncRateLimiter(0.30)
+shazam_limiter = AsyncRateLimiter(1.2)
+
+_mb_consecutive_failures = 0
+_mb_circuit_open_until = 0.0
+
+
+def _is_mb_circuit_open() -> bool:
+    return time.monotonic() < _mb_circuit_open_until
+
+
+def _record_mb_result(ok: bool) -> None:
+    global _mb_consecutive_failures, _mb_circuit_open_until
+    if ok:
+        _mb_consecutive_failures = 0
+        _mb_circuit_open_until = 0.0
+    else:
+        _mb_consecutive_failures += 1
+        if _mb_consecutive_failures >= 3:
+            _mb_circuit_open_until = time.monotonic() + 25.0
+            _mb_consecutive_failures = 0
+            print(
+                "[Lydra] MusicBrainz voruebergehend nicht erreichbar — nutze 25 s lang direkt Deezer & Apple Music.",
+                flush=True,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1451,35 +1475,36 @@ def _compute_fpcalc(path: Path) -> Optional[Tuple[int, str]]:
 
 
 def _http_get_json_status(
-    url: str, headers: Dict[str, str], timeout: int = 12
+    url: str, headers: Dict[str, str], timeout: int = 7
 ) -> Tuple[Optional[Dict[str, Any]], int]:
     """Liefert (json_dict | None, http_status_code; 0 bei Netzwerk-/Timeout-Fehler)."""
     sess = _get_http_session()
-    for attempt in range(3):
+    req_timeout = (min(4, timeout), timeout)
+    for attempt in range(2):
         try:
-            resp = sess.get(url, headers=headers, timeout=timeout)
+            resp = sess.get(url, headers=headers, timeout=req_timeout)
             if resp.status_code == 200:
                 return resp.json(), 200
-            if resp.status_code in (429, 503) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
+            if resp.status_code in (429, 503) and attempt == 0:
+                time.sleep(0.9)
                 continue
             return None, resp.status_code
         except Exception:
-            if attempt < 2:
-                time.sleep(0.6 * (attempt + 1))
+            if attempt == 0:
+                time.sleep(0.4)
                 continue
             return None, 0
     return None, 0
 
 
-def _http_get_json(url: str, headers: Dict[str, str], timeout: int = 12) -> Optional[Dict[str, Any]]:
+def _http_get_json(url: str, headers: Dict[str, str], timeout: int = 7) -> Optional[Dict[str, Any]]:
     data, _status = _http_get_json_status(url, headers, timeout=timeout)
     return data
 
 
-def _http_head_url(url: str, timeout: int = 8) -> Tuple[int, str]:
+def _http_head_url(url: str, timeout: int = 5) -> Tuple[int, str]:
     sess = _get_http_session()
-    resp = sess.head(url, allow_redirects=True, timeout=timeout)
+    resp = sess.head(url, allow_redirects=True, timeout=(min(3, timeout), timeout))
     return resp.status_code, str(resp.url)
 
 
@@ -1915,18 +1940,74 @@ def _pick_best_acoustid_recording(
     return best_rec
 
 
+def _extract_shazam_snippet(full_path: Path) -> Optional[Path]:
+    """Schneidet per ffmpeg in ~150 ms einen 12 s Mono-Snippet (~95 KB) aus grossen FLAC/WAV-Dateien."""
+    import tempfile
+
+    try:
+        # Kleine MP3/M4A (< 4 MB) direkt nutzen, grosse Lossless-Dateien blitzschnell kuerzen
+        if full_path.suffix.lower() in (".mp3", ".m4a", ".aac", ".ogg") and full_path.stat().st_size < 4_000_000:
+            return None
+    except OSError:
+        return None
+    tmp_path: Optional[Path] = None
+    try:
+        fd, raw_name = tempfile.mkstemp(prefix="lydra_shz_", suffix=".mp3")
+        os.close(fd)
+        tmp_path = Path(raw_name)
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            "20",
+            "-t",
+            "12",
+            "-i",
+            str(full_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-b:a",
+            "64k",
+            str(tmp_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, check=False, timeout=8)
+        if res.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 2048:
+            return tmp_path
+        # Fallback fuer sehr kurze Tracks (< 20s): ab 0s schneiden
+        cmd[5] = "0"
+        res2 = subprocess.run(cmd, capture_output=True, check=False, timeout=8)
+        if res2.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 2048:
+            return tmp_path
+    except Exception:
+        pass
+    if tmp_path and tmp_path.exists():
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+    return None
+
+
 async def _recognize_with_shazam(full_path: Path) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Erkennt einen Song direkt ueber die Audio-Wellenform per ShazamIO (ohne API-Key).
     Liefert ('match', data), ('not_found', None) oder ('error', None) — transiente Fehler werden nicht gecacht."""
     if not SHAZAMIO_AVAILABLE or _ShazamClient is None or not full_path.exists():
         return "error", None
     await shazam_limiter.acquire()
+    snippet_path: Optional[Path] = None
     try:
         shazam = _ShazamClient()
         rec_fn = getattr(shazam, "recognize", None) or getattr(shazam, "recognize_song", None)
         if rec_fn is None:
             return "error", None
-        out = await asyncio.wait_for(rec_fn(str(full_path)), timeout=25)
+        snippet_path = await asyncio.to_thread(_extract_shazam_snippet, full_path)
+        target_audio = str(snippet_path or full_path)
+        out = await asyncio.wait_for(rec_fn(target_audio), timeout=12)
         if not isinstance(out, dict):
             return "error", None
         trk = out.get("track")
@@ -1968,6 +2049,12 @@ async def _recognize_with_shazam(full_path: Path) -> Tuple[str, Optional[Dict[st
         }
     except Exception:
         return "error", None
+    finally:
+        if snippet_path and snippet_path.exists():
+            try:
+                snippet_path.unlink()
+            except OSError:
+                pass
 
 
 def _parse_discogs_duration(raw_dur: Any) -> int:
@@ -2554,12 +2641,16 @@ async def lookup_track_metadata(
         if cached_mb is not None:
             cache_hit = True
             best_mb = _eval_mb_recordings(cached_mb.get("recordings") or [], best_mb)
-        elif verified_isrc or (search_title and search_title != "Unbekannt"):
+        elif (verified_isrc or (search_title and search_title != "Unbekannt")) and not _is_mb_circuit_open():
             collected_mb_recs: List[Dict[str, Any]] = []
             had_mb_response = False
+            mb_attempted = False
+            mb_network_failed = False
+            seen_mb_queries: Set[str] = set()
 
             # Versuch A: ISRC (falls ShazamIO oder Tag eine echte ISRC hat — 100 % exakt!)
             if verified_isrc:
+                mb_attempted = True
                 await mb_limiter.acquire()
                 isrc_url = f"https://musicbrainz.org/ws/2/recording?query=isrc:{quote(verified_isrc)}&fmt=json&limit=5"
                 mb_a = await asyncio.to_thread(
@@ -2570,12 +2661,13 @@ async def lookup_track_metadata(
                     recs_a = mb_a.get("recordings") or []
                     collected_mb_recs.extend(recs_a)
                     best_mb = _eval_mb_recordings(recs_a, best_mb)
+                else:
+                    mb_network_failed = True
 
             # Versuch B: Streng (Lucene-escaped Titel + Kuenstler + Album)
-            if (best_mb is None or best_mb[0] < threshold) and search_title:
+            if not mb_network_failed and (best_mb is None or best_mb[0] < threshold) and search_title:
                 esc_t = _escape_lucene_phrase(search_title)
                 if esc_t:
-                    await mb_limiter.acquire()
                     q_parts = [f'recording:"{esc_t}"']
                     if not _is_unknown_artist(search_artist):
                         esc_a = _escape_lucene_phrase(search_artist)
@@ -2585,7 +2677,11 @@ async def lookup_track_metadata(
                         esc_alb = _escape_lucene_phrase(search_album)
                         if esc_alb:
                             q_parts.append(f'release:"{esc_alb}"')
-                    mb_url = f"https://musicbrainz.org/ws/2/recording?query={quote(' AND '.join(q_parts))}&fmt=json&limit=8"
+                    q_b = " AND ".join(q_parts)
+                    seen_mb_queries.add(q_b.lower())
+                    mb_attempted = True
+                    await mb_limiter.acquire()
+                    mb_url = f"https://musicbrainz.org/ws/2/recording?query={quote(q_b)}&fmt=json&limit=8"
                     mb_b = await asyncio.to_thread(
                         _http_get_json, mb_url, {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
                     )
@@ -2594,48 +2690,65 @@ async def lookup_track_metadata(
                         recs_b = mb_b.get("recordings") or []
                         collected_mb_recs.extend(recs_b)
                         best_mb = _eval_mb_recordings(recs_b, best_mb)
+                    else:
+                        mb_network_failed = True
 
-            # Versuch C: Bereinigter Fallback OHNE starres release:"..." (läuft IMMER wenn B keinen verifizierten Treffer >= threshold fand!)
+            # Versuch C: Bereinigter Fallback OHNE starres release:"..." (nur wenn Query sich von B unterscheidet!)
             if (
-                (best_mb is None or best_mb[0] < threshold)
+                not mb_network_failed
+                and (best_mb is None or best_mb[0] < threshold)
                 and search_title
                 and not _is_unknown_artist(search_artist)
             ):
                 clean_t = _escape_lucene_phrase(_clean_query_title(search_title))
                 clean_a = _escape_lucene_phrase(_clean_query_artist(search_artist))
                 if clean_t and clean_a:
-                    await mb_limiter.acquire()
                     q_fb = f'recording:"{clean_t}" AND artist:"{clean_a}"'
-                    mb_url_fb = f"https://musicbrainz.org/ws/2/recording?query={quote(q_fb)}&fmt=json&limit=8"
-                    mb_c = await asyncio.to_thread(
-                        _http_get_json, mb_url_fb, {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
-                    )
-                    if mb_c is not None:
-                        had_mb_response = True
-                        recs_c = mb_c.get("recordings") or []
-                        collected_mb_recs.extend(recs_c)
-                        best_mb = _eval_mb_recordings(recs_c, best_mb)
+                    if q_fb.lower() not in seen_mb_queries:
+                        seen_mb_queries.add(q_fb.lower())
+                        mb_attempted = True
+                        await mb_limiter.acquire()
+                        mb_url_fb = f"https://musicbrainz.org/ws/2/recording?query={quote(q_fb)}&fmt=json&limit=8"
+                        mb_c = await asyncio.to_thread(
+                            _http_get_json, mb_url_fb, {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
+                        )
+                        if mb_c is not None:
+                            had_mb_response = True
+                            recs_c = mb_c.get("recordings") or []
+                            collected_mb_recs.extend(recs_c)
+                            best_mb = _eval_mb_recordings(recs_c, best_mb)
+                        else:
+                            mb_network_failed = True
 
-            # Versuch D: Keyword-Fallback ohne Phrase-Anfuehrungszeichen (rettet Sonderzeichen-Titel wie '</c0de>' oder 'B.F.B.T.G.: Corpse Nation')
+            # Versuch D: Keyword-Fallback ohne Phrase-Anfuehrungszeichen (nur bei Sonderzeichen-Titeln wie '</c0de>')
             if (
-                (best_mb is None or best_mb[0] < threshold)
+                not mb_network_failed
+                and (best_mb is None or best_mb[0] < threshold)
                 and search_title
                 and not _is_unknown_artist(search_artist)
             ):
                 kw_t = _escape_lucene_tokens(_clean_query_title(search_title))
                 kw_a = _escape_lucene_tokens(_clean_query_artist(search_artist))
                 if kw_t and kw_a and (kw_t != _escape_lucene_phrase(search_title) or ":" in search_title or "/" in search_title or "." in search_title):
-                    await mb_limiter.acquire()
                     q_kw = f"recording:({kw_t}) AND artist:({kw_a})"
-                    mb_url_kw = f"https://musicbrainz.org/ws/2/recording?query={quote(q_kw)}&fmt=json&limit=8"
-                    mb_d = await asyncio.to_thread(
-                        _http_get_json, mb_url_kw, {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
-                    )
-                    if mb_d is not None:
-                        had_mb_response = True
-                        recs_d = mb_d.get("recordings") or []
-                        collected_mb_recs.extend(recs_d)
-                        best_mb = _eval_mb_recordings(recs_d, best_mb)
+                    if q_kw.lower() not in seen_mb_queries:
+                        seen_mb_queries.add(q_kw.lower())
+                        mb_attempted = True
+                        await mb_limiter.acquire()
+                        mb_url_kw = f"https://musicbrainz.org/ws/2/recording?query={quote(q_kw)}&fmt=json&limit=8"
+                        mb_d = await asyncio.to_thread(
+                            _http_get_json, mb_url_kw, {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
+                        )
+                        if mb_d is not None:
+                            had_mb_response = True
+                            recs_d = mb_d.get("recordings") or []
+                            collected_mb_recs.extend(recs_d)
+                            best_mb = _eval_mb_recordings(recs_d, best_mb)
+                        else:
+                            mb_network_failed = True
+
+            if mb_attempted:
+                _record_mb_result(had_mb_response)
 
             if had_mb_response:
                 # Deduplizierte Recordings im Cache speichern (max 16)
@@ -3058,20 +3171,38 @@ async def lookup_track_metadata(
     if err_msg and matched_release is not None and confidence >= threshold:
         err_msg = None
 
-    # 5d. Cover Art Check (Cover Art Archive fuer MusicBrainz-UUIDs, sonst ShazamIO/Discogs/Deezer/iTunes-Cover)
-    cover_patch = dict(track.get("cover") or {})
-    if cfg.get("embedCover", True):
+    best_cand = (
+        max(candidates, key=lambda c: float(c.get("confidence") or 0.0))
+        if candidates
+        else None
+    )
+
+    final_artist = (best_cand["artist"] if best_cand and confidence >= threshold and best_cand.get("artist") else artist)
+    final_title = (best_cand["title"] if best_cand and confidence >= threshold and best_cand.get("title") else title)
+    final_album = (best_cand.get("album") if best_cand and confidence >= threshold and best_cand.get("album") else album)
+
+    # 5d + 5e. Cover Art Archive & LRCLIB Lyrics PARALLEL ausfuehren (halbiert Netzwerklatenz!)
+    async def _resolve_cover_step() -> Dict[str, Any]:
+        c_patch = dict(track.get("cover") or {})
+        if not cfg.get("embedCover", True):
+            return c_patch
+        max_cov = int(cfg.get("coverMaxSize", 1000) or 1000)
+        already_embedded = bool(c_patch.get("embeddedBefore")) or c_patch.get("status") == "existing"
+        needs_remote_cover = (
+            not already_embedded
+            or bool(cfg.get("overwriteExistingCover", False))
+            or use_audio_id
+        )
         rel_id = str(matched_release.get("releaseId") or "") if matched_release else ""
         is_mb_uuid = bool(rel_id) and not rel_id.startswith(
             ("discogs-", "deezer-", "itunes-", "acoustid-", "shazam-")
         )
-        max_cov = int(cfg.get("coverMaxSize", 1000) or 1000)
-        if is_mb_uuid:
+        if is_mb_uuid and needs_remote_cover:
             cached_cov = None if force_refresh else cache_get("cover", rel_id)
             if cached_cov is not None:
                 if cached_cov.get("url"):
-                    cover_patch = {
-                        **cover_patch,
+                    c_patch = {
+                        **c_patch,
                         "status": "fetched",
                         "source": "Cover Art Archive",
                         "resolution": f"<= {max_cov} px",
@@ -3084,7 +3215,7 @@ async def lookup_track_metadata(
                 for variant in caa_variants:
                     caa_url = f"https://coverartarchive.org/release/{rel_id}/{variant}"
                     try:
-                        status_code, final_url = await asyncio.to_thread(_http_head_url, caa_url, 8)
+                        status_code, final_url = await asyncio.to_thread(_http_head_url, caa_url, 5)
                         if status_code == 200:
                             resolved_caa_url = final_url
                             break
@@ -3094,8 +3225,8 @@ async def lookup_track_metadata(
                         break
                 if resolved_caa_url:
                     cache_put("cover", rel_id, {"url": resolved_caa_url})
-                    cover_patch = {
-                        **cover_patch,
+                    c_patch = {
+                        **c_patch,
                         "status": "fetched",
                         "source": "Cover Art Archive",
                         "resolution": f"<= {max_cov} px",
@@ -3106,29 +3237,21 @@ async def lookup_track_metadata(
 
         if (
             fallback_cover_url
-            and (use_audio_id or cover_patch.get("status") not in ("fetched", "existing"))
+            and (use_audio_id or c_patch.get("status") not in ("fetched", "existing"))
         ):
-            cover_patch = {
-                **cover_patch,
+            c_patch = {
+                **c_patch,
                 "status": "fetched",
                 "source": fallback_cover_source,
                 "resolution": f"<= {max_cov} px",
                 "imageUrl": fallback_cover_url,
             }
+        return c_patch
 
-    best_cand = (
-        max(candidates, key=lambda c: float(c.get("confidence") or 0.0))
-        if candidates
-        else None
-    )
-
-    final_artist = (best_cand["artist"] if best_cand and confidence >= threshold and best_cand.get("artist") else artist)
-    final_title = (best_cand["title"] if best_cand and confidence >= threshold and best_cand.get("title") else title)
-    final_album = (best_cand.get("album") if best_cand and confidence >= threshold and best_cand.get("album") else album)
-
-    # 5e. LRCLIB Synced/Plain Lyrics Lookup (mit dem verifizierten Kuenstler/Titel + /api/search-Fallback fuer Synced)
-    lyrics_patch = dict(track.get("lyrics") or {})
-    if cfg.get("fetchLyrics", True) and final_title:
+    async def _resolve_lyrics_step() -> Dict[str, Any]:
+        l_patch = dict(track.get("lyrics") or {})
+        if not (cfg.get("fetchLyrics", True) and final_title):
+            return l_patch
         lyr_orig_blob = f"{final_artist} {final_title} {final_album} {active_orig_context}"
         lyr_variants = _detect_speed_reverb_variants(lyr_orig_blob)
         lyr_variant_tag = ",".join(sorted(lyr_variants))
@@ -3144,19 +3267,16 @@ async def lookup_track_metadata(
             if duration_sec_track and duration_sec_track > 0:
                 lyr_url += f"&duration={int(round(duration_sec_track))}"
             lyr_data, lyr_status = await asyncio.to_thread(
-                _http_get_json_status, lyr_url, {"User-Agent": MB_USER_AGENT}
+                _http_get_json_status, lyr_url, {"User-Agent": MB_USER_AGENT}, 6
             )
             if isinstance(lyr_data, dict):
                 get_blob = f"{lyr_data.get('artistName') or ''} {lyr_data.get('trackName') or ''} {lyr_data.get('albumName') or ''}"
                 if _is_speed_reverb_mismatch(lyr_orig_blob, get_blob):
                     if not lyr_variants:
-                        # Normaler Song darf niemals Slowed/Sped-Up-Lyrics uebernehmen
                         lyr_data = None
                         lyr_status = 404
                     else:
-                        # Studio-Tempo-Timestamps laufen bei Slowed/Sped-Up sofort asynchron -> synced entfernen
                         lyr_data = {**lyr_data, "syncedLyrics": ""}
-            # Wenn /api/get wegen abweichendem Album-Namen/Edition keinen synced Treffer liefert -> /api/search nutzen
             needs_search_fallback = (
                 (lyr_data is None and lyr_status == 404)
                 or (
@@ -3173,7 +3293,7 @@ async def lookup_track_metadata(
                     f"&track_name={quote(clean_tit_q)}"
                 )
                 search_res, search_status = await asyncio.to_thread(
-                    _http_get_json_status, search_url, {"User-Agent": MB_USER_AGENT}
+                    _http_get_json_status, search_url, {"User-Agent": MB_USER_AGENT}, 6
                 )
                 if isinstance(search_res, list) and search_res:
                     best_item: Optional[Dict[str, Any]] = None
@@ -3219,10 +3339,8 @@ async def lookup_track_metadata(
                         lyr_data = best_item
                         lyr_status = 200
                 elif lyr_data is None and search_status not in (200, 404):
-                    # Transiente Stoerung bei /api/search -> nicht negativ cachen
                     lyr_status = search_status
 
-            # Nur echte Ergebnisse oder 404 cachen — niemals transiente Netzwerk-/5xx-Fehler!
             if lyr_data is not None:
                 cache_put("lyrics", lyr_key, lyr_data)
             elif lyr_status == 404:
@@ -3230,26 +3348,29 @@ async def lookup_track_metadata(
 
         if lyr_data:
             if lyr_data.get("instrumental"):
-                lyrics_patch = {
+                l_patch = {
                     "status": "instrumental",
                     "source": "LRCLIB",
                     "syncedLrc": "",
                     "plainText": "",
                 }
             elif lyr_data.get("syncedLyrics"):
-                lyrics_patch = {
+                l_patch = {
                     "status": "synced",
                     "source": "LRCLIB",
                     "syncedLrc": lyr_data["syncedLyrics"],
                     "plainText": lyr_data.get("plainLyrics") or "",
                 }
             elif lyr_data.get("plainLyrics"):
-                lyrics_patch = {
+                l_patch = {
                     "status": "plain",
                     "source": "LRCLIB",
                     "syncedLrc": "",
                     "plainText": lyr_data["plainLyrics"],
                 }
+        return l_patch
+
+    cover_patch, lyrics_patch = await asyncio.gather(_resolve_cover_step(), _resolve_lyrics_step())
 
     # 5f. Optionale Essentia Audio-Analyse (Key, BPM, ReplayGain, Spektral-Heuristik)
     essentia_patch: Dict[str, Any] = {}
@@ -3872,6 +3993,29 @@ def ensure_state_loaded(
     return state
 
 
+_pause_started_at: Optional[float] = None
+_paused_accum_sec: float = 0.0
+
+
+def _mark_queue_paused() -> None:
+    global _pause_started_at
+    if _pause_started_at is None:
+        _pause_started_at = time.monotonic()
+
+
+def _mark_queue_resumed() -> None:
+    global _pause_started_at, _paused_accum_sec
+    if _pause_started_at is not None:
+        _paused_accum_sec += max(0.0, time.monotonic() - _pause_started_at)
+        _pause_started_at = None
+
+
+def _active_monotonic() -> float:
+    now = time.monotonic()
+    extra = (now - _pause_started_at) if _pause_started_at is not None else 0.0
+    return now - _paused_accum_sec - extra
+
+
 class _EtaTracker:
     """Pause-bereinigter, geglaetteter ETA-Rechner auf Basis real gemessener Durchsatzzeiten."""
 
@@ -3883,16 +4027,16 @@ class _EtaTracker:
         self._last_mark: Optional[float] = None
 
     def mark_step_start(self) -> float:
-        now = time.monotonic()
+        now = _active_monotonic()
         self._last_mark = now
         return now
 
     def record_step(self, started_at: float, remaining: int, items: int = 1) -> int:
-        dt = max(0.001, time.monotonic() - started_at)
+        dt = max(0.001, _active_monotonic() - started_at)
         return self.record_duration(dt, remaining, items)
 
     def record_progress(self, done: int, total: int) -> int:
-        now = time.monotonic()
+        now = _active_monotonic()
         if self._last_mark is None:
             self._last_mark = now
             return 0
@@ -3928,6 +4072,31 @@ class _EtaTracker:
         return int(round(raw_eta))
 
 
+async def _run_parallel_workers(
+    items: List[Any],
+    worker_fn: Callable[[int, Any], Any],
+    concurrency: int = ANALYZE_CONCURRENCY,
+) -> None:
+    """Verarbeitet eine Liste parallel mit N Coroutines (respektiert pause_event und alle Rate-Limiter)."""
+    total = len(items)
+    if total == 0:
+        return
+    cursor = 0
+
+    async def _worker() -> None:
+        nonlocal cursor
+        while True:
+            await pause_event.wait()
+            if cursor >= total:
+                return
+            pos = cursor
+            cursor += 1
+            await worker_fn(pos, items[pos])
+
+    worker_count = max(1, min(int(concurrency), total))
+    await asyncio.gather(*(_worker() for _ in range(worker_count)))
+
+
 _scan_eta_tracker = _EtaTracker(alpha=0.15)
 
 
@@ -3951,6 +4120,7 @@ async def _run_analyze_job(
     preloaded_state: Optional[Dict[str, Any]] = None,
 ) -> None:
     global queue_state
+    _mark_queue_resumed()
     try:
         cfg = {**build_server_config(), **(cfg_override or {})}
         if preloaded_state is not None:
@@ -3986,12 +4156,13 @@ async def _run_analyze_job(
                 )
 
         tracks: List[Dict[str, Any]] = state.get("tracks") or []
+        total_tracks = len(tracks)
 
         queue_state = QueueStatus(
             activeMode="analyze",
             status="running",
             processedCount=start_index,
-            totalCount=len(tracks),
+            totalCount=total_tracks,
             errorCount=0,
             cacheHitCount=0,
             etaSeconds=0,
@@ -4000,20 +4171,31 @@ async def _run_analyze_job(
             errors=[],
         )
 
-        print(f"[Lydra] Modus 1 (Read-Only Analyse) gestartet fuer {len(tracks)} Tracks (ab #{start_index}).", flush=True)
-        eta_tracker = _EtaTracker(alpha=0.22)
+        pending_indices = list(range(start_index, total_tracks))
+        print(
+            f"[Lydra] Modus 1 (Read-Only Analyse) gestartet fuer {total_tracks} Tracks (ab #{start_index}, {ANALYZE_CONCURRENCY} parallele Worker).",
+            flush=True,
+        )
+        eta_tracker = _EtaTracker(alpha=0.20)
+        eta_tracker.mark_step_start()
+        state_save_lock = asyncio.Lock()
+        done_count = 0
+        done_flags: Dict[int, bool] = {}
+        contiguous_checkpoint = start_index
 
-        for idx in range(start_index, len(tracks)):
-            await pause_event.wait()
-            step_start = eta_tracker.mark_step_start()
+        async def _process_one(_pos: int, idx: int) -> None:
+            nonlocal done_count, contiguous_checkpoint
             track = tracks[idx]
             queue_state.currentTrackLabel = f"{track.get('artist', '')} — {track.get('title', '')}"
-
             updated_track, hit, err_msg = await lookup_track_metadata(track, cfg)
             tracks[idx] = updated_track
-            queue_state.processedCount = idx + 1
-            queue_state.checkpointIndex = idx + 1
-            queue_state.etaSeconds = eta_tracker.record_step(step_start, len(tracks) - (idx + 1))
+            done_flags[idx] = True
+            while contiguous_checkpoint < total_tracks and done_flags.pop(contiguous_checkpoint, False):
+                contiguous_checkpoint += 1
+            done_count += 1
+            queue_state.processedCount = start_index + done_count
+            queue_state.checkpointIndex = contiguous_checkpoint
+            queue_state.etaSeconds = eta_tracker.record_progress(done_count, len(pending_indices))
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -4029,15 +4211,19 @@ async def _run_analyze_job(
                 )
                 if len(queue_state.errors) > 25:
                     queue_state.errors = queue_state.errors[-25:]
-            await asyncio.to_thread(save_checkpoint, "analyze", idx + 1, len(tracks))
-            if (idx + 1) % 25 == 0 or idx + 1 == len(tracks):
-                state["tracks"] = tracks
-                snapshot = {**state, "tracks": list(tracks)}
-                await asyncio.to_thread(save_persisted_state, snapshot)
-                print(
-                    f"[Lydra] Analyse: {idx + 1}/{len(tracks)} Tracks (Cache-Hits: {queue_state.cacheHitCount}, Hinweise: {queue_state.errorCount})",
-                    flush=True,
-                )
+            if done_count % 5 == 0 or done_count == len(pending_indices):
+                await asyncio.to_thread(save_checkpoint, "analyze", contiguous_checkpoint, total_tracks)
+            if done_count % 25 == 0 or done_count == len(pending_indices):
+                async with state_save_lock:
+                    state["tracks"] = tracks
+                    snapshot = {**state, "tracks": list(tracks)}
+                    await asyncio.to_thread(save_persisted_state, snapshot)
+                    print(
+                        f"[Lydra] Analyse: {start_index + done_count}/{total_tracks} Tracks (Cache-Hits: {queue_state.cacheHitCount}, Hinweise: {queue_state.errorCount})",
+                        flush=True,
+                    )
+
+        await _run_parallel_workers(pending_indices, _process_one, concurrency=ANALYZE_CONCURRENCY)
 
         state["tracks"] = tracks
         state["mode1Completed"] = True
@@ -4048,7 +4234,7 @@ async def _run_analyze_job(
         queue_state.status = "completed"
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
-        print(f"[Lydra] Modus 1 abgeschlossen ({len(tracks)} Tracks).", flush=True)
+        print(f"[Lydra] Modus 1 abgeschlossen ({total_tracks} Tracks).", flush=True)
     except Exception as exc:
         queue_state.status = "error"
         queue_state.currentTrackLabel = f"Analyse-Fehler: {exc}"
@@ -4061,6 +4247,7 @@ async def _run_retry_failed_job(
     req_cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
     global queue_state
+    _mark_queue_resumed()
     cfg = {**build_server_config(), **(req_cfg or {})}
     try:
         state = await asyncio.to_thread(load_persisted_state)
@@ -4111,24 +4298,26 @@ async def _run_retry_failed_job(
             return
 
         print(
-            f"[Lydra] Nachpruefung (MusicBrainz-Retry) gestartet fuer {total_targets} Tracks.",
+            f"[Lydra] Nachpruefung (MusicBrainz-Retry) gestartet fuer {total_targets} Tracks ({ANALYZE_CONCURRENCY} parallele Worker).",
             flush=True,
         )
-        eta_tracker = _EtaTracker(alpha=0.25)
+        eta_tracker = _EtaTracker(alpha=0.22)
+        eta_tracker.mark_step_start()
+        state_save_lock = asyncio.Lock()
+        done_count = 0
 
-        for step_idx, track_idx in enumerate(target_indices):
-            await pause_event.wait()
-            step_start = eta_tracker.mark_step_start()
+        async def _process_retry(_pos: int, track_idx: int) -> None:
+            nonlocal done_count
             track = tracks[track_idx]
             queue_state.currentTrackLabel = f"{track.get('artist', '')} — {track.get('title', '')}"
-
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True
             )
             tracks[track_idx] = updated_track
-            queue_state.processedCount = step_idx + 1
-            queue_state.checkpointIndex = step_idx + 1
-            queue_state.etaSeconds = eta_tracker.record_step(step_start, total_targets - (step_idx + 1))
+            done_count += 1
+            queue_state.processedCount = done_count
+            queue_state.checkpointIndex = done_count
+            queue_state.etaSeconds = eta_tracker.record_progress(done_count, total_targets)
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -4145,14 +4334,17 @@ async def _run_retry_failed_job(
                 if len(queue_state.errors) > 25:
                     queue_state.errors = queue_state.errors[-25:]
 
-            if (step_idx + 1) % 15 == 0 or step_idx + 1 == total_targets:
-                state["tracks"] = tracks
-                snapshot = {**state, "tracks": list(tracks)}
-                await asyncio.to_thread(save_persisted_state, snapshot)
-                print(
-                    f"[Lydra] Nachpruefung: {step_idx + 1}/{total_targets} Tracks (noch offen: {queue_state.errorCount})",
-                    flush=True,
-                )
+            if done_count % 15 == 0 or done_count == total_targets:
+                async with state_save_lock:
+                    state["tracks"] = tracks
+                    snapshot = {**state, "tracks": list(tracks)}
+                    await asyncio.to_thread(save_persisted_state, snapshot)
+                    print(
+                        f"[Lydra] Nachpruefung: {done_count}/{total_targets} Tracks (noch offen: {queue_state.errorCount})",
+                        flush=True,
+                    )
+
+        await _run_parallel_workers(target_indices, _process_retry, concurrency=ANALYZE_CONCURRENCY)
 
         state["tracks"] = tracks
         snapshot = {**state, "tracks": list(tracks)}
@@ -5402,6 +5594,7 @@ async def api_queue_status() -> Dict[str, Any]:
 @app.post("/api/queue/pause")
 async def api_queue_pause() -> Dict[str, Any]:
     pause_event.clear()
+    _mark_queue_paused()
     if queue_state.status == "running":
         queue_state.status = "paused"
     return asdict(queue_state)
@@ -5409,6 +5602,7 @@ async def api_queue_pause() -> Dict[str, Any]:
 
 @app.post("/api/queue/resume")
 async def api_queue_resume() -> Dict[str, Any]:
+    _mark_queue_resumed()
     pause_event.set()
     if queue_state.activeMode and queue_state.status == "paused":
         queue_state.status = "running"
@@ -5653,24 +5847,27 @@ async def _run_retag_audio_id_job(
             return
 
         print(
-            f"[Lydra] Audio-ID Nach-Taggen gestartet (Scope={scope}, Tracks={total_targets}, AcoustID={bool(ACOUSTID_API_KEY)}, ShazamIO={SHAZAMIO_AVAILABLE}).",
+            f"[Lydra] Audio-ID Nach-Taggen gestartet (Scope={scope}, Tracks={total_targets}, Worker={ANALYZE_CONCURRENCY}, AcoustID={bool(ACOUSTID_API_KEY)}, ShazamIO={SHAZAMIO_AVAILABLE}).",
             flush=True,
         )
-        eta_tracker = _EtaTracker(alpha=0.25)
+        _mark_queue_resumed()
+        eta_tracker = _EtaTracker(alpha=0.22)
+        eta_tracker.mark_step_start()
+        state_save_lock = asyncio.Lock()
+        done_count = 0
 
-        for step_idx, track_idx in enumerate(target_indices):
-            await pause_event.wait()
-            step_start = eta_tracker.mark_step_start()
+        async def _process_retag(_pos: int, track_idx: int) -> None:
+            nonlocal done_count
             track = tracks[track_idx]
             queue_state.currentTrackLabel = f"Musik-ID: {track.get('artist', '')} — {track.get('title', track.get('fileName', ''))}"
-
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True, use_audio_id=use_audio_id
             )
             tracks[track_idx] = updated_track
-            queue_state.processedCount = step_idx + 1
-            queue_state.checkpointIndex = step_idx + 1
-            queue_state.etaSeconds = eta_tracker.record_step(step_start, total_targets - (step_idx + 1))
+            done_count += 1
+            queue_state.processedCount = done_count
+            queue_state.checkpointIndex = done_count
+            queue_state.etaSeconds = eta_tracker.record_progress(done_count, total_targets)
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -5687,14 +5884,17 @@ async def _run_retag_audio_id_job(
                 if len(queue_state.errors) > 25:
                     queue_state.errors = queue_state.errors[-25:]
 
-            if (step_idx + 1) % 10 == 0 or step_idx + 1 == total_targets:
-                state["tracks"] = tracks
-                snapshot = {**state, "tracks": list(tracks)}
-                await asyncio.to_thread(save_persisted_state, snapshot)
-                print(
-                    f"[Lydra] Audio-ID Nach-Taggen: {step_idx + 1}/{total_targets} Tracks.",
-                    flush=True,
-                )
+            if done_count % 10 == 0 or done_count == total_targets:
+                async with state_save_lock:
+                    state["tracks"] = tracks
+                    snapshot = {**state, "tracks": list(tracks)}
+                    await asyncio.to_thread(save_persisted_state, snapshot)
+                    print(
+                        f"[Lydra] Audio-ID Nach-Taggen: {done_count}/{total_targets} Tracks.",
+                        flush=True,
+                    )
+
+        await _run_parallel_workers(target_indices, _process_retag, concurrency=ANALYZE_CONCURRENCY)
 
         state["tracks"] = tracks
         snapshot = {**state, "tracks": list(tracks)}
@@ -5861,6 +6061,7 @@ async def _run_rescan_review_job(
 ) -> None:
     """Scannt blitzschnell NUR die Tracks in _Review / ohne sicheren Treffer neu (ohne Voll-Scan)."""
     global queue_state
+    _mark_queue_resumed()
     cfg = {**build_server_config(), **(req_cfg or {})}
     threshold = float(cfg.get("confidenceThreshold", CONFIDENCE_THRESHOLD))
     try:
@@ -5913,22 +6114,23 @@ async def _run_rescan_review_job(
             return
 
         print(
-            f"[Lydra] Schneller Review-Rescan gestartet ({total_targets} Review-Tracks, Audio-ID={use_audio_id}, Gesamte Bibliothek={len(tracks)} uebersprungen).",
+            f"[Lydra] Schneller Review-Rescan gestartet ({total_targets} Review-Tracks, {ANALYZE_CONCURRENCY} parallele Worker, Audio-ID={use_audio_id}, Gesamte Bibliothek={len(tracks)} uebersprungen).",
             flush=True,
         )
-        eta_tracker = _EtaTracker(alpha=0.25)
-
+        eta_tracker = _EtaTracker(alpha=0.22)
+        eta_tracker.mark_step_start()
+        state_save_lock = asyncio.Lock()
+        done_count = 0
         rescued_count = 0
-        for step_idx, track_idx in enumerate(target_indices):
-            await pause_event.wait()
-            step_start = eta_tracker.mark_step_start()
+
+        async def _process_review(_pos: int, track_idx: int) -> None:
+            nonlocal done_count, rescued_count
             track = tracks[track_idx]
             if reread_tags:
                 track = await asyncio.to_thread(_refresh_track_tags_from_disk, track)
             queue_state.currentTrackLabel = (
                 f"Review-Scan: {track.get('artist', '')} — {track.get('title', track.get('fileName', ''))}"
             )
-
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True, use_audio_id=use_audio_id
             )
@@ -5938,9 +6140,10 @@ async def _run_rescan_review_job(
                 and float(updated_track.get("acoustidConfidence") or 0.0) >= threshold
             ):
                 rescued_count += 1
-            queue_state.processedCount = step_idx + 1
-            queue_state.checkpointIndex = step_idx + 1
-            queue_state.etaSeconds = eta_tracker.record_step(step_start, total_targets - (step_idx + 1))
+            done_count += 1
+            queue_state.processedCount = done_count
+            queue_state.checkpointIndex = done_count
+            queue_state.etaSeconds = eta_tracker.record_progress(done_count, total_targets)
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -5957,11 +6160,14 @@ async def _run_rescan_review_job(
                 if len(queue_state.errors) > 25:
                     queue_state.errors = queue_state.errors[-25:]
 
-            if (step_idx + 1) % 8 == 0 or step_idx + 1 == total_targets:
-                state["tracks"] = tracks
-                state["mode1Completed"] = True
-                snapshot = {**state, "tracks": list(tracks)}
-                await asyncio.to_thread(save_persisted_state, snapshot)
+            if done_count % 8 == 0 or done_count == total_targets:
+                async with state_save_lock:
+                    state["tracks"] = tracks
+                    state["mode1Completed"] = True
+                    snapshot = {**state, "tracks": list(tracks)}
+                    await asyncio.to_thread(save_persisted_state, snapshot)
+
+        await _run_parallel_workers(target_indices, _process_review, concurrency=ANALYZE_CONCURRENCY)
 
         state["tracks"] = tracks
         state["mode1Completed"] = True
