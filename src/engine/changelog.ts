@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.4.1';
 export const CHANGELOG_STORAGE_KEY = 'lydra:lastSeenChangelogVersion';
 
 export type ChangelogCategory = 'feature' | 'improvement' | 'fix';
@@ -19,8 +19,41 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
-    version: '1.4.0',
+    version: '1.4.1',
     date: 'Neu',
+    title: 'Schneller Review-Scan, Apple Music-Fallback & Erkennungs-Fixes',
+    summary:
+      'Deutlich weniger Fehl-Reviews bei bekannten Studio-Alben (z. B. Rock/Metal/Pop) plus blitzschnelles Nach-Scannen einzelner Review-Tracks oder Gruppen — ohne Komplett-Scan.',
+    items: [
+      {
+        category: 'feature',
+        title: 'Schneller Review-Only-Scan & Gruppen-Aktionen',
+        description:
+          'Mit „Nur Review neu scannen“ prüft Lydra gezielt nur Dateien in _Review/ oder ohne sicheren Treffer erneut (inkl. frischer Datei-Tags). Review-Tracks werden jetzt nach Künstler/Album gruppiert mit 1-Klick-Buttons für „Neu scannen“, „Als Album“ und „Als DJ-Remix“.',
+      },
+      {
+        category: 'fix',
+        title: 'MusicBrainz- & Deezer-Fallback repariert (inkl. Lucene-Sonderzeichen)',
+        description:
+          'Titel mit Sonderzeichen (z. B. „</c0de>“, „B.F.B.T.G.: Corpse Nation“) brechen MusicBrainz-Abfragen nicht mehr ab. Wenn die strikte Suche nur unpassende Treffer liefert, läuft der bereinigte Fallback jetzt zuverlässig weiter.',
+      },
+      {
+        category: 'improvement',
+        title: 'Apple Music / iTunes-Fallback & ShazamIO als später Fallback',
+        description:
+          'Zusätzliche kostenlose Katalog-Erkennung über Apple Music / iTunes (inkl. 1200×1200 px Cover, Tracknummer & Genre). ShazamIO läuft erst nach MusicBrainz, Discogs, Deezer & iTunes, um Rate-Limits zu vermeiden.',
+      },
+      {
+        category: 'improvement',
+        title: 'Album-Kontext-Rettung & Dateinamen-Parser',
+        description:
+          'Wenn ≥ 50 % (mind. 2 Tracks) eines Album-Ordners sicher erkannt wurden, bleiben kompatible Geschwister-Tracks im Album statt in _Review/. Fehlende Tags werden automatisch aus Dateinamen wie „01 - Artist - Titel“ ergänzt.',
+      },
+    ],
+  },
+  {
+    version: '1.4.0',
+    date: 'Vorherig',
     title: 'Drop-Ordner „New Musik“, Slowed & Reverb-Schutz & Studio-Themes',
     summary:
       'Neue Musik einfach in den Ordner „New Musik“ ziehen — Lydra erkennt, taggt und sortiert sie vollautomatisch im Hintergrund.',

@@ -893,6 +893,206 @@ class LydraBackendTestCase(unittest.TestCase):
             self.assertEqual(r_toggle.status_code, 200)
             self.assertFalse(r_toggle.json()["enabled"])
 
+    # 13. Filename Parser, Lucene Escaping, MB Fallback Fix & Apple Music / iTunes Fallback
+    def test_filename_parser_and_lucene_escaping(self) -> None:
+        self.assertEqual(
+            lydra_app._parse_filename_artist_title("01 - Motionless In White - Disguise"),
+            ("Motionless In White", "Disguise", "01"),
+        )
+        self.assertEqual(
+            lydra_app._parse_filename_artist_title("Motionless In White - Cyberhex"),
+            ("Motionless In White", "Cyberhex", ""),
+        )
+        self.assertEqual(
+            lydra_app._parse_filename_artist_title("04. B.F.B.T.G.: Corpse Nation"),
+            ("", "B.F.B.T.G.: Corpse Nation", "04"),
+        )
+        esc_code = lydra_app._escape_lucene_phrase("</c0de>")
+        self.assertEqual(esc_code, "c0de")
+        self.assertNotIn("/", esc_code)
+        esc_tokens = lydra_app._escape_lucene_tokens("B.F.B.T.G.: Corpse Nation")
+        self.assertNotIn(":", esc_tokens)
+        self.assertIn("Corpse", esc_tokens)
+
+    def test_mb_fallback_runs_after_low_score_and_itunes_rescues_miw(self) -> None:
+        audio = self.music_dir / "_Review" / "Lossy" / "Motionless In White - Cyberhex.mp3"
+        _make_minimal_mp3(audio, title="Cyberhex", artist="Motionless In White")
+        track = {
+            "id": "trk-miw-1",
+            "sourceRelativePath": "_Review/Lossy/Motionless In White - Cyberhex.mp3",
+            "sourceDir": "_Review/Lossy",
+            "fileName": "Motionless In White - Cyberhex.mp3",
+            "sizeBytes": audio.stat().st_size,
+            "artist": "Motionless In White",
+            "albumArtist": "Motionless In White",
+            "title": "Cyberhex",
+            "album": "Scoring the End of the World (Deluxe)",
+            "year": "",
+            "trackNumber": "",
+            "genre": "",
+            "durationSec": 275,
+            "originalTags": {
+                "artist": "Motionless In White",
+                "title": "Cyberhex",
+                "album": "Scoring the End of the World (Deluxe)",
+            },
+            "cover": {},
+            "lyrics": {},
+        }
+        cfg = lydra_app.build_server_config()
+        cfg["embedCover"] = True
+        cfg["fetchLyrics"] = False
+        cfg["enableShazamFallback"] = True
+        cfg["enableEssentia"] = False
+
+        mb_queries_seen: list[str] = []
+        shazam_mock = mock.AsyncMock(return_value=("no_match", None))
+
+        def fake_get_json(url: str, headers: dict, timeout: int = 12):
+            if "musicbrainz.org/ws/2/recording" in url:
+                mb_queries_seen.append(url)
+                if len(mb_queries_seen) == 1:
+                    # Strict query returns 1 unrelated low-score hit — MUST NOT block fallback!
+                    return {
+                        "recordings": [
+                            {
+                                "id": "rec-junk",
+                                "title": "Completely Unrelated Song",
+                                "length": 180000,
+                                "artist-credit": [{"name": "Other Band"}],
+                                "releases": [],
+                            }
+                        ]
+                    }
+                return {"recordings": []}
+            if "api.deezer.com" in url:
+                return {"data": []}
+            if "itunes.apple.com/search" in url:
+                return {
+                    "resultCount": 1,
+                    "results": [
+                        {
+                            "trackId": 1612345678,
+                            "collectionId": 1612345000,
+                            "artistName": "Motionless In White",
+                            "trackName": "Cyberhex",
+                            "collectionName": "Scoring the End of the World",
+                            "releaseDate": "2022-06-10T07:00:00Z",
+                            "primaryGenreName": "Metal",
+                            "trackNumber": 5,
+                            "trackCount": 13,
+                            "trackTimeMillis": 275000,
+                            "country": "USA",
+                            "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/100x100bb.jpg",
+                        }
+                    ],
+                }
+            return None
+
+        with mock.patch.object(lydra_app, "ACOUSTID_API_KEY", ""), mock.patch.object(
+            lydra_app, "DISCOGS_TOKEN", ""
+        ), mock.patch.object(lydra_app, "SHAZAMIO_AVAILABLE", True), mock.patch.object(
+            lydra_app, "_recognize_with_shazam", shazam_mock
+        ), mock.patch.object(
+            lydra_app, "_http_get_json", side_effect=fake_get_json
+        ):
+            updated, _hit, err = asyncio.run(
+                lydra_app.lookup_track_metadata(track, cfg, force_refresh=True, use_audio_id=False)
+            )
+
+        # Tier B low-score hit must NOT cut off Tier C cleaned fallback
+        self.assertGreaterEqual(len(mb_queries_seen), 2)
+        # iTunes fallback must rescue Motionless In White with 1200px cover, genre, year & trackNumber
+        self.assertIsNone(err)
+        self.assertEqual(updated["activeSource"], "itunes")
+        self.assertIsNotNone(updated["matchedRelease"])
+        self.assertEqual(updated["matchedRelease"]["releaseId"], "itunes-1612345000")
+        self.assertEqual(updated["year"], "2022")
+        self.assertEqual(updated["genre"], "Metal")
+        self.assertEqual(updated["trackNumber"], "05")
+        self.assertIn("1200x1200bb.jpg", updated["cover"].get("imageUrl", ""))
+        self.assertEqual(updated["cover"].get("source"), "Apple Music / iTunes")
+        # Rescued _Review track must automatically unlock targeted Re-Run!
+        self.assertTrue(updated.get("pendingReRunTagAndMove"))
+        # ShazamIO must NOT have been called since iTunes succeeded first!
+        shazam_mock.assert_not_awaited()
+
+    # 14. Fast Review-Only Rescan & Batch-Assign Endpoint
+    def test_rescan_review_only_skips_matched_library_and_batch_assign_persists(self) -> None:
+        matched_file = self.music_dir / "Lossless" / "Daft Punk" / "2013 - RAM" / "01 - Give Life Back.flac"
+        _make_minimal_flac(matched_file, title="Give Life Back", artist="Daft Punk")
+        review_file = self.music_dir / "_Review" / "Lossy" / "Motionless In White - Disguise.mp3"
+        _make_minimal_mp3(review_file, title="Disguise", artist="Motionless In White")
+
+        initial_state = {
+            "tracks": [
+                {
+                    "id": "trk-ok",
+                    "sourceRelativePath": "Lossless/Daft Punk/2013 - RAM/01 - Give Life Back.flac",
+                    "sourceDir": "Lossless/Daft Punk/2013 - RAM",
+                    "fileName": "01 - Give Life Back.flac",
+                    "artist": "Daft Punk",
+                    "title": "Give Life Back",
+                    "acoustidConfidence": 0.96,
+                    "matchedRelease": {"releaseId": "mb-ram", "title": "RAM"},
+                    "manualAssignment": "none",
+                },
+                {
+                    "id": "trk-rev",
+                    "sourceRelativePath": "_Review/Lossy/Motionless In White - Disguise.mp3",
+                    "sourceDir": "_Review/Lossy",
+                    "fileName": "Motionless In White - Disguise.mp3",
+                    "artist": "Motionless In White",
+                    "title": "Disguise",
+                    "acoustidConfidence": 0.0,
+                    "matchedRelease": None,
+                    "manualAssignment": "none",
+                },
+            ],
+            "companions": [],
+            "leftovers": [],
+            "mode1Completed": True,
+            "mode2Completed": True,
+            "mode3Completed": True,
+        }
+        lydra_app.save_persisted_state(initial_state)
+
+        looked_up_ids: list[str] = []
+
+        async def fake_lookup(track: dict, cfg: dict, force_refresh: bool = False, use_audio_id: bool = False):
+            looked_up_ids.append(str(track["id"]))
+            upd = dict(track)
+            upd["acoustidConfidence"] = 0.93
+            upd["matchedRelease"] = {"releaseId": "itunes-disguise", "title": "Disguise"}
+            upd["pendingReRunTagAndMove"] = True
+            return upd, False, None
+
+        with mock.patch.object(lydra_app, "lookup_track_metadata", side_effect=fake_lookup):
+            asyncio.run(lydra_app._run_rescan_review_job(track_ids=None, use_audio_id=False))
+
+        # ONLY the Review track must be scanned; matched Lossless/ track is untouched!
+        self.assertEqual(looked_up_ids, ["trk-rev"])
+        reloaded = lydra_app.load_persisted_state()
+        assert reloaded is not None
+        rev_after = next(t for t in reloaded["tracks"] if t["id"] == "trk-rev")
+        self.assertEqual(rev_after["matchedRelease"]["releaseId"], "itunes-disguise")
+        self.assertTrue(rev_after["pendingReRunTagAndMove"])
+
+        # Batch-assign endpoint persists manualAssignment & pendingReRunTagAndMove to state.json
+        with TestClient(lydra_app.app) as client:
+            res = client.post(
+                "/api/tracks/batch-assign",
+                json={"trackIds": ["trk-rev"], "manualAssignment": "album_track"},
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["updatedCount"], 1)
+
+        reloaded2 = lydra_app.load_persisted_state()
+        assert reloaded2 is not None
+        rev_after2 = next(t for t in reloaded2["tracks"] if t["id"] == "trk-rev")
+        self.assertEqual(rev_after2["manualAssignment"], "album_track")
+        self.assertTrue(rev_after2["pendingReRunTagAndMove"])
+
 
 if __name__ == "__main__":
     unittest.main()

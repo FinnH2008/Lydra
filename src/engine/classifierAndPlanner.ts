@@ -359,6 +359,25 @@ export function classifyAllTracks(
     const dominantRelease =
       Array.from(releaseCounts.values()).sort((a, b) => b.count - a.count)[0]?.release ?? null;
 
+    const groupIsCompilation = isCompilationAlbumGroup(
+      groupTracks[0]?.album || groupTracks[0]?.originalTags?.album || '',
+      groupTracks
+    );
+    const confidentMatchedCount = groupTracks.filter(
+      (t) => Boolean(t.matchedRelease) && (t.acoustidConfidence ?? 0) >= config.confidenceThreshold
+    ).length;
+    const hasStrongDominantAlbum =
+      Boolean(dominantRelease) &&
+      confidentMatchedCount >= 2 &&
+      confidentMatchedCount / groupTracks.length >= 0.5;
+    const dominantVariants = dominantRelease
+      ? detectSpeedReverbVariants(
+          `${dominantRelease.title ?? ''} ${dominantRelease.albumArtist ?? ''}`
+        )
+      : [];
+    const normDominantArtist = normalizeArtistExact(dominantRelease?.albumArtist ?? '');
+    const normDominantAlbum = normalizeTitleForMatch(dominantRelease?.title ?? '');
+
     const wholeRemixAlbum = isWholeRemixAlbum(
       groupTracks[0]?.album || groupTracks[0]?.originalTags?.album || '',
       groupTracks,
@@ -471,6 +490,43 @@ export function classifyAllTracks(
           isRemixAlbumTrack: false,
         });
         continue;
+      }
+
+      // Album-Context Sibling Rescue: if >=50% (>=2) tracks in the same album folder matched
+      // confidently to dominantRelease, rescue non-remix, variant-compatible sibling tracks
+      // whose artist/album tags match the album folder so they don't strand in _Review/.
+      if (
+        lowConfidence &&
+        hasStrongDominantAlbum &&
+        !keywordInTitle &&
+        areVariantListsEqual(trackVariants, dominantVariants)
+      ) {
+        const normTrackArtist = normalizeArtistExact(
+          track.albumArtist || track.artist || track.originalTags?.artist || ''
+        );
+        const normTrackAlbum = normalizeTitleForMatch(track.album || track.originalTags?.album || '');
+        const artistCompatible =
+          groupIsCompilation ||
+          !normDominantArtist ||
+          !normTrackArtist ||
+          normTrackArtist === normDominantArtist ||
+          normTrackArtist.includes(normDominantArtist) ||
+          normDominantArtist.includes(normTrackArtist);
+        const albumCompatible =
+          !normDominantAlbum ||
+          !normTrackAlbum ||
+          normTrackAlbum === normDominantAlbum ||
+          normTrackAlbum.includes(normDominantAlbum) ||
+          normDominantAlbum.includes(normTrackAlbum);
+        if (artistCompatible && albumCompatible) {
+          result.set(track.id, {
+            classification: 'album_track',
+            inTracklist: false,
+            detachReason: null,
+            isRemixAlbumTrack: wholeRemixAlbum,
+          });
+          continue;
+        }
       }
 
       if (lowConfidence) {

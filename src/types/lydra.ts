@@ -37,7 +37,7 @@ export type TrackRunStatus =
   | 'moved'
   | 'conflict';
 
-export type SourceProvider = 'musicbrainz' | 'shazamio' | 'discogs' | 'deezer';
+export type SourceProvider = 'musicbrainz' | 'shazamio' | 'discogs' | 'deezer' | 'itunes';
 
 export interface OriginalTagsSnapshot {
   artist: string;
@@ -68,7 +68,14 @@ export interface SourceMatchCandidate {
 
 export interface CoverInfo {
   status: 'fetched' | 'existing' | 'missing';
-  source: 'Cover Art Archive' | 'Deezer High-Res' | 'Discogs' | 'ShazamIO' | 'Eingebettet' | 'Keine';
+  source:
+    | 'Cover Art Archive'
+    | 'Deezer High-Res'
+    | 'Apple Music / iTunes'
+    | 'Discogs'
+    | 'ShazamIO'
+    | 'Eingebettet'
+    | 'Keine';
   resolution: string;
   sizeKb: number;
   embeddedBefore: boolean;
@@ -366,7 +373,13 @@ export interface QueueErrorItem {
 }
 
 export interface BackgroundQueueState {
-  activeMode: WorkflowModeId | 'rerun' | 'retry_failed' | 'retag_audio_id' | null;
+  activeMode:
+    | WorkflowModeId
+    | 'rerun'
+    | 'retry_failed'
+    | 'retag_audio_id'
+    | 'rescan_review'
+    | null;
   status: 'idle' | 'running' | 'paused' | 'completed' | 'error';
   processedCount: number;
   totalCount: number;

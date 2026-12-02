@@ -43,6 +43,7 @@ import {
 import { APP_VERSION } from '../engine/changelog';
 import { ThemePreference } from '../engine/theme';
 import { NewMusicInboxCard } from './NewMusicInboxCard';
+import { ReviewBatchPanel } from './ReviewBatchPanel';
 import { ThemeSwitcherButton } from './ThemeSwitcherButton';
 import {
   AnalysisReport,
@@ -57,6 +58,7 @@ import {
   DuplicateTiebreakerReason,
   EvaluatedTrackPlan,
   InboxStatus,
+  ManualAssignment,
   PipelineConfig,
   RollbackJournal,
 } from '../types/lydra';
@@ -102,6 +104,8 @@ interface CompactWizardViewProps {
   onResumeQueue: () => void;
   onRetryFailedLookups: (options?: { includeUnmatched?: boolean }) => void;
   onRetagWithAudioId: (options: { scope: 'review' | 'all' }) => void;
+  onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean }) => void;
+  onBatchReviewAssign: (trackIds: string[], assignment: ManualAssignment) => void;
   onSetClusterDecision: (clusterId: string, status: ArtistClusterStatus) => void;
   onResolveAllFuzzy: () => void;
   onSelectDuplicateOriginal: (groupId: string, trackId: string) => void;
@@ -265,6 +269,8 @@ export function CompactWizardView({
   onResumeQueue,
   onRetryFailedLookups,
   onRetagWithAudioId,
+  onRescanReviewOnly,
+  onBatchReviewAssign,
   onSetClusterDecision,
   onResolveAllFuzzy,
   onSelectDuplicateOriginal,
@@ -1104,6 +1110,17 @@ export function CompactWizardView({
                         </button>
                       )}
 
+                      {!queueBusy && totalReviewCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onRescanReviewOnly({ useAudioId: false })}
+                          className="inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-sky-400/15 border border-sky-400/45 text-sky-200 font-semibold text-sm hover:bg-sky-400/25 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw className="h-4 w-4" />
+                          <span>Nur Review neu scannen ({totalReviewCount})</span>
+                        </button>
+                      )}
+
                       {!queueBusy && lookupFailedCount > 0 && (
                         <button
                           type="button"
@@ -1540,16 +1557,29 @@ export function CompactWizardView({
                       </>
                     )}
 
-                    {reviewTab === 'review' && backendConnected && reviewTracks.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={queueBusy}
-                        onClick={() => onRetagWithAudioId({ scope: 'review' })}
-                        className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                      >
-                        <AudioWaveform className="h-4 w-4" />
-                        <span>Review per Musik-ID prüfen</span>
-                      </button>
+                    {reviewTab === 'review' && reviewTracks.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={queueBusy}
+                          onClick={() => onRescanReviewOnly({ useAudioId: false })}
+                          className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <RefreshCw className={`h-4 w-4 ${queueBusy ? 'animate-spin' : ''}`} />
+                          <span>Nur Review neu scannen ({reviewTracks.length})</span>
+                        </button>
+                        {backendConnected && (
+                          <button
+                            type="button"
+                            disabled={queueBusy}
+                            onClick={() => onRetagWithAudioId({ scope: 'review' })}
+                            className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-xl bg-studio-elevated border border-sky-400/40 text-sky-200 font-medium text-xs sm:text-sm hover:bg-studio-hover transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                          >
+                            <AudioWaveform className="h-4 w-4" />
+                            <span>Mit Musik-ID prüfen</span>
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -1945,31 +1975,40 @@ export function CompactWizardView({
                             </p>
                           </div>
                         ) : (
-                          reviewTracks.slice(0, 8).map((track) => {
-                            const plan = trackPlans.get(track.id);
-                            return (
-                              <button
-                                key={track.id}
-                                type="button"
-                                onClick={() => onSelectTrack(track.id)}
-                                className="w-full text-left rounded-xl bg-studio-bg border border-studio-border hover:border-sky-400/45 p-4 flex items-center justify-between gap-4 transition-colors cursor-pointer"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-medium text-sm text-slate-100 truncate">
-                                    {track.artist || 'Unbekannt'} — {track.title || track.fileName}
+                          <>
+                            <ReviewBatchPanel
+                              reviewTracks={reviewTracks}
+                              backendConnected={backendConnected}
+                              queueBusy={queueBusy}
+                              onRescanReview={onRescanReviewOnly}
+                              onBatchAssign={onBatchReviewAssign}
+                            />
+                            {reviewTracks.slice(0, 8).map((track) => {
+                              const plan = trackPlans.get(track.id);
+                              return (
+                                <button
+                                  key={track.id}
+                                  type="button"
+                                  onClick={() => onSelectTrack(track.id)}
+                                  className="w-full text-left rounded-xl bg-studio-bg border border-studio-border hover:border-sky-400/45 p-4 flex items-center justify-between gap-4 transition-colors cursor-pointer"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-sm text-slate-100 truncate">
+                                      {track.artist || 'Unbekannt'} — {track.title || track.fileName}
+                                    </div>
+                                    <div className="text-xs text-slate-400 mt-0.5 truncate">
+                                      {plan?.classification === 'review_low_confidence'
+                                        ? 'Niedrige Erkennungssicherheit — bitte prüfen'
+                                        : 'Kein eindeutiges Album gefunden — manuell zuordnen'}
+                                    </div>
                                   </div>
-                                  <div className="text-xs text-slate-400 mt-0.5 truncate">
-                                    {plan?.classification === 'review_low_confidence'
-                                      ? 'Niedrige Erkennungssicherheit — bitte prüfen'
-                                      : 'Kein eindeutiges Album gefunden — manuell zuordnen'}
-                                  </div>
-                                </div>
-                                <span className="text-xs font-medium text-sky-400 whitespace-nowrap shrink-0">
-                                  Details öffnen →
-                                </span>
-                              </button>
-                            );
-                          })
+                                  <span className="text-xs font-medium text-sky-400 whitespace-nowrap shrink-0">
+                                    Details öffnen →
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </>
                         )}
                         {reviewTracks.length > 8 && (
                           <p className="text-xs text-slate-400 pt-1">

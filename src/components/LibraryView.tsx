@@ -32,11 +32,13 @@ import {
   EvaluatedTrackPlan,
   InboxStatus,
   LeftoverFile,
+  ManualAssignment,
   PipelineConfig,
   RollbackJournal,
   SqliteCacheState,
 } from '../types/lydra';
 import { NewMusicInboxCard } from './NewMusicInboxCard';
+import { ReviewBatchPanel } from './ReviewBatchPanel';
 import { NavSectionId } from './Sidebar';
 
 export type LibraryFilterId =
@@ -93,6 +95,8 @@ interface LibraryViewProps {
   onRollbackJournal: () => void;
   onRetryFailedLookups: (options?: { trackIds?: string[]; includeUnmatched?: boolean }) => void;
   onRetagWithAudioId: (options: { scope: 'review' | 'all' | 'selected'; trackIds?: string[] }) => void;
+  onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean }) => void;
+  onBatchReviewAssign: (trackIds: string[], assignment: ManualAssignment) => void;
   onTriggerPendingReRun: () => void;
   onRescanBackend: () => void;
   onCleanupEmptyDirs: () => void;
@@ -172,6 +176,8 @@ export function LibraryView({
   onRollbackJournal,
   onRetryFailedLookups,
   onRetagWithAudioId,
+  onRescanReviewOnly,
+  onBatchReviewAssign,
   onTriggerPendingReRun,
   onRescanBackend,
   onCleanupEmptyDirs,
@@ -220,6 +226,18 @@ export function LibraryView({
   const slowedReverbCount = useMemo(
     () => tracks.filter((t) => isSlowedOrReverbTrack(t)).length,
     [tracks]
+  );
+
+  const reviewTracks = useMemo(
+    () =>
+      tracks.filter((t) => {
+        const p = trackPlans.get(t.id);
+        return (
+          p?.classification === 'review_low_confidence' ||
+          p?.classification === 'review_no_release_match'
+        );
+      }),
+    [tracks, trackPlans]
   );
 
   const reviewTotalCount = report.reviewLosslessCount + report.reviewLossyCount;
@@ -554,15 +572,17 @@ export function LibraryView({
               <span className="font-medium">
                 {queue.activeMode === 'analyze'
                   ? 'Modus 1: Analyse'
-                  : queue.activeMode === 'retry_failed'
-                    ? 'MusicBrainz-Nachprüfung'
-                    : queue.activeMode === 'retag_audio_id'
-                      ? 'Nach-Taggen mit Musik-ID'
-                      : queue.activeMode === 'tag'
-                        ? 'Modus 2: Taggen & Cover'
-                        : queue.activeMode === 'move'
-                          ? 'Modus 3: Verschieben'
-                          : 'Gezielter Re-Run'}
+                  : queue.activeMode === 'rescan_review'
+                    ? 'Schneller Review-Scan'
+                    : queue.activeMode === 'retry_failed'
+                      ? 'MusicBrainz-Nachprüfung'
+                      : queue.activeMode === 'retag_audio_id'
+                        ? 'Nach-Taggen mit Musik-ID'
+                        : queue.activeMode === 'tag'
+                          ? 'Modus 2: Taggen & Cover'
+                          : queue.activeMode === 'move'
+                            ? 'Modus 3: Verschieben'
+                            : 'Gezielter Re-Run'}
               </span>
               <span className="text-slate-600" aria-hidden="true">
                 ·
@@ -584,15 +604,17 @@ export function LibraryView({
                 <span>
                   {queue.activeMode === 'analyze'
                     ? 'Modus 1: Analyse'
-                    : queue.activeMode === 'retry_failed'
-                      ? 'MusicBrainz-Nachprüfung'
-                      : queue.activeMode === 'retag_audio_id'
-                        ? 'Nach-Taggen mit Musik-ID'
-                        : queue.activeMode === 'tag'
-                          ? 'Modus 2: Taggen & Cover'
-                          : queue.activeMode === 'move'
-                            ? 'Modus 3: Verschieben'
-                            : 'Gezielter Re-Run'}
+                    : queue.activeMode === 'rescan_review'
+                      ? 'Schneller Review-Scan'
+                      : queue.activeMode === 'retry_failed'
+                        ? 'MusicBrainz-Nachprüfung'
+                        : queue.activeMode === 'retag_audio_id'
+                          ? 'Nach-Taggen mit Musik-ID'
+                          : queue.activeMode === 'tag'
+                            ? 'Modus 2: Taggen & Cover'
+                            : queue.activeMode === 'move'
+                              ? 'Modus 3: Verschieben'
+                              : 'Gezielter Re-Run'}
                 </span>
                 <span className="text-slate-600" aria-hidden="true">
                   ·
@@ -992,6 +1014,18 @@ export function LibraryView({
 
               {/* Clean, non-duplicated Action Buttons */}
               <div className="flex flex-wrap items-center gap-2">
+                {reviewTotalCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onRescanReviewOnly({ useAudioId: false })}
+                    disabled={queueBusy}
+                    className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-400 text-slate-950 text-xs font-semibold hover:bg-sky-300 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${queueBusy ? 'animate-spin' : ''}`} />
+                    <span>Nur Review neu scannen ({reviewTotalCount})</span>
+                  </button>
+                )}
+
                 {backendConnected ? (
                   <>
                     {reviewTotalCount > 0 && (
@@ -1146,6 +1180,18 @@ export function LibraryView({
               })}
             </div>
           </div>
+
+          {/* 4b. Grouped Review Batch Panel (only when Review filter is active) */}
+          {activeFilter === 'review' && reviewTracks.length > 0 && (
+            <ReviewBatchPanel
+              reviewTracks={reviewTracks}
+              backendConnected={backendConnected}
+              queueBusy={queueBusy}
+              onRescanReview={onRescanReviewOnly}
+              onBatchAssign={onBatchReviewAssign}
+              onFilterByQuery={onSearchChange}
+            />
+          )}
 
           {/* 5. Track List (Clean Mobile Cards + High-Density Desktop Table) */}
           <section className="bg-studio-surface border border-studio-border rounded-2xl overflow-hidden">

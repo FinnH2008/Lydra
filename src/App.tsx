@@ -967,6 +967,188 @@ export default function App() {
     [backendConnected, backendUrl, config, queue.status, showToast]
   );
 
+  // Fast Review-only rescan (scans ONLY tracks in _Review/ or unmatched/low-confidence — never full library)
+  const handleRescanReviewOnly = useCallback(
+    async (options?: { trackIds?: string[]; useAudioId?: boolean }) => {
+      if (queue.status === 'running' || queue.status === 'paused') {
+        showToast('Es läuft bereits eine Hintergrund-Aufgabe.');
+        return;
+      }
+
+      const subsetCount = options?.trackIds?.length ?? 0;
+
+      if (backendConnected) {
+        const res = await postBackendAction<{
+          started?: boolean;
+          reason?: string;
+          queue?: BackgroundQueueState;
+        }>(backendUrl, '/api/mode/rescan-review', {
+          config,
+          trackIds: options?.trackIds ?? null,
+          useAudioId: Boolean(options?.useAudioId),
+          rereadTagsFromDisk: true,
+        });
+        if (!res.ok) {
+          showToast(`Review-Scan fehlgeschlagen: ${res.error}`);
+          return;
+        }
+        if (res.data.started === false) {
+          showToast(res.data.reason || 'Review-Scan konnte nicht gestartet werden.');
+          return;
+        }
+        if (res.data.queue) {
+          setQueue(res.data.queue);
+        } else {
+          const q = await fetchBackendQueue(backendUrl);
+          if (q) setQueue(q);
+        }
+        showToast(
+          subsetCount > 0
+            ? `Schneller Review-Scan für ${subsetCount} Tracks gestartet (Bibliothek wird übersprungen).`
+            : 'Schneller Review-Scan gestartet — nur offene Review-Tracks werden geprüft.'
+        );
+        return;
+      }
+
+      const explicitSet = options?.trackIds ? new Set(options.trackIds) : null;
+      const targets = tracks.filter((t) => {
+        if (explicitSet) return explicitSet.has(t.id);
+        const plan = evaluation.trackPlans.get(t.id);
+        return (
+          plan?.classification === 'review_low_confidence' ||
+          plan?.classification === 'review_no_release_match' ||
+          Boolean(t.lookupError)
+        );
+      });
+
+      if (targets.length === 0) {
+        showToast('Keine offenen Review-Tracks zum Nach-Scannen vorhanden.');
+        return;
+      }
+
+      abortRunRef.current = false;
+      pauseRef.current = false;
+      setQueue({
+        activeMode: 'rescan_review',
+        status: 'running',
+        processedCount: 0,
+        totalCount: targets.length,
+        errorCount: 0,
+        cacheHitCount: 0,
+        etaSeconds: targets.length,
+        currentTrackLabel: '',
+        checkpointIndex: 0,
+        errors: [],
+      });
+
+      for (let i = 0; i < targets.length; i += 1) {
+        if (abortRunRef.current) return;
+        while (pauseRef.current) {
+          if (abortRunRef.current) return;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        const track = targets[i];
+        setQueue((prev) => ({
+          ...prev,
+          currentTrackLabel: `Review-Scan: ${track.artist} — ${track.title}`,
+          etaSeconds: Math.max(1, targets.length - i),
+        }));
+
+        const lookup = await runLiveLookupForTrack(track, {
+          fetchCover: config.embedCover,
+          fetchLyrics: config.fetchLyrics,
+        });
+        if (abortRunRef.current) return;
+
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.id === track.id
+              ? {
+                  ...t,
+                  ...lookup.trackPatch,
+                  lookupError: lookup.recoverableError ?? null,
+                  status: t.status === 'pending' ? 'analyzed' : t.status,
+                }
+              : t
+          )
+        );
+
+        setQueue((prev) => ({
+          ...prev,
+          processedCount: i + 1,
+          cacheHitCount: prev.cacheHitCount + (lookup.cacheHit ? 1 : 0),
+          errorCount: prev.errorCount + (lookup.recoverableError ? 1 : 0),
+          etaSeconds: Math.max(0, targets.length - (i + 1)),
+          checkpointIndex: i + 1,
+          errors: lookup.recoverableError
+            ? [
+                ...prev.errors.slice(-24),
+                {
+                  id: `rev-err-${track.id}-${i}`,
+                  stage: 'Review-Scan',
+                  trackLabel: track.fileName,
+                  message: lookup.recoverableError,
+                  recovered: true,
+                },
+              ]
+            : prev.errors,
+        }));
+      }
+
+      setQueue((prev) => ({
+        ...prev,
+        status: 'completed',
+        processedCount: targets.length,
+        etaSeconds: 0,
+        currentTrackLabel: '',
+      }));
+      showToast(`Schneller Review-Scan abgeschlossen (${targets.length} Review-Tracks geprüft).`);
+    },
+    [backendConnected, backendUrl, config, evaluation.trackPlans, queue.status, showToast, tracks]
+  );
+
+  // Batch-assign a Review artist/album group (e.g. "Als Album übernehmen" or "Als DJ-Remix")
+  const handleBatchReviewAssign = useCallback(
+    async (trackIds: string[], assignment: ManualAssignment) => {
+      if (trackIds.length === 0) return;
+      const idSet = new Set(trackIds);
+      setTracks((prev) =>
+        prev.map((t) => {
+          if (!idSet.has(t.id)) return t;
+          return {
+            ...t,
+            manualAssignment: assignment,
+            acoustidConfidence: assignment === 'album_track' ? Math.max(t.acoustidConfidence ?? 0, 0.95) : t.acoustidConfidence,
+            pendingReRunTagAndMove: assignment !== 'none',
+          };
+        })
+      );
+      if (backendConnected) {
+        const res = await postBackendAction<{ updatedCount?: number }>(
+          backendUrl,
+          '/api/tracks/batch-assign',
+          { trackIds, manualAssignment: assignment }
+        );
+        if (!res.ok) {
+          showToast(`Gruppen-Zuordnung konnte nicht im Backend gespeichert werden: ${res.error}`);
+          return;
+        }
+      }
+      const label =
+        assignment === 'album_track'
+          ? 'als Album übernommen'
+          : assignment === 'dj_remix'
+            ? 'als DJ-Remix zugeordnet'
+            : assignment === 'duplicate'
+              ? 'als Duplikat markiert'
+              : 'zurückgesetzt';
+      showToast(
+        `${trackIds.length} ${trackIds.length === 1 ? 'Track' : 'Tracks'} ${label} — bereit für gezielten Re-Run (Schreiben & Sortieren).`
+      );
+    },
+    [backendConnected, backendUrl, showToast]
+  );
+
   const buildTagPayload = useCallback(
     (subset?: AudioTrack[]) => {
       const sourceTracks = subset ?? tracks;
@@ -1692,6 +1874,8 @@ export default function App() {
                 onResumeQueue={handleResumeQueue}
                 onRetryFailedLookups={(opts) => void handleRetryFailedLookups(opts)}
                 onRetagWithAudioId={(opts) => void handleRetagWithAudioId(opts)}
+                onRescanReviewOnly={(opts) => void handleRescanReviewOnly(opts)}
+                onBatchReviewAssign={(ids, assignment) => void handleBatchReviewAssign(ids, assignment)}
                 onSetClusterDecision={handleSetClusterDecision}
                 onResolveAllFuzzy={handleResolveAllFuzzy}
                 onSelectDuplicateOriginal={handleSelectDuplicateOriginal}
@@ -1789,6 +1973,8 @@ export default function App() {
               onRollbackJournal={() => void handleRollbackJournal()}
               onRetryFailedLookups={(opts) => void handleRetryFailedLookups(opts)}
               onRetagWithAudioId={(opts) => void handleRetagWithAudioId(opts)}
+              onRescanReviewOnly={(opts) => void handleRescanReviewOnly(opts)}
+              onBatchReviewAssign={(ids, assignment) => void handleBatchReviewAssign(ids, assignment)}
               onTriggerPendingReRun={() => void handleTriggerPrimaryAction()}
               onRescanBackend={() => void handleRescanBackend()}
               onCleanupEmptyDirs={() => void handleCleanupEmptyDirs()}

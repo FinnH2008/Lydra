@@ -1361,6 +1361,137 @@ test('Official Slowed & Reverb release matching track variant stays album_track'
   assert.ok(plan.trackPlans.get('official-slowed')?.targetRelativePath.startsWith('Lossless/'));
 });
 
+test('Album-Context Sibling Rescue rescues compatible studio sibling while keeping Slowed+Reverb isolated', () => {
+  const relSteotw: AlbumReleaseCandidate = {
+    releaseId: 'itunes-miw-steotw',
+    title: 'Scoring the End of the World',
+    albumArtist: 'Motionless In White',
+    year: '2022',
+    country: 'US',
+    format: 'Digital Media (Apple Music / iTunes)',
+    trackCount: 13,
+    isCompilation: false,
+    isRemixAlbum: false,
+    matchScore: 0.94,
+    tracklist: [{ position: 1, title: 'Meltdown', durationSec: 268 }],
+  };
+
+  const t1 = makeTrack({
+    id: 'miw-1',
+    artist: 'Motionless In White',
+    albumArtist: 'Motionless In White',
+    title: 'Meltdown',
+    album: 'Scoring the End of the World',
+    year: '2022',
+    trackNumber: '01',
+    durationSec: 268,
+    sourceDir: 'Motionless In White/Scoring the End of the World',
+    sourceRelativePath: 'Motionless In White/Scoring the End of the World/01 - Meltdown.flac',
+    matchedRelease: relSteotw,
+    inMatchedReleaseTracklist: true,
+    acoustidConfidence: 0.94,
+  });
+  const t2 = makeTrack({
+    id: 'miw-2',
+    artist: 'Motionless In White',
+    albumArtist: 'Motionless In White',
+    title: 'Sign of Life',
+    album: 'Scoring the End of the World',
+    year: '2022',
+    trackNumber: '02',
+    durationSec: 220,
+    sourceDir: 'Motionless In White/Scoring the End of the World',
+    sourceRelativePath: 'Motionless In White/Scoring the End of the World/02 - Sign of Life.flac',
+    matchedRelease: relSteotw,
+    inMatchedReleaseTracklist: true,
+    acoustidConfidence: 0.93,
+  });
+  // Unmatched/low-confidence studio sibling in same album folder (not in single-track tracklist)
+  const t3Sibling = makeTrack({
+    id: 'miw-3',
+    artist: 'Motionless In White',
+    albumArtist: 'Motionless In White',
+    title: 'B.F.B.T.G.: Corpse Nation',
+    album: 'Scoring the End of the World',
+    year: '2022',
+    trackNumber: '04',
+    durationSec: 214,
+    sourceDir: 'Motionless In White/Scoring the End of the World',
+    sourceRelativePath: 'Motionless In White/Scoring the End of the World/04 - Corpse Nation.flac',
+    matchedRelease: null,
+    inMatchedReleaseTracklist: false,
+    acoustidConfidence: 0.55,
+  });
+  // Slowed + Reverb edit inside same folder MUST NOT be rescued as album_track
+  const t4Slowed = makeTrack({
+    id: 'miw-4-slowed',
+    artist: 'Motionless In White',
+    albumArtist: 'Motionless In White',
+    title: 'Cyberhex (Slowed + Reverb)',
+    album: 'Scoring the End of the World',
+    year: '2022',
+    trackNumber: '05',
+    durationSec: 320,
+    sourceDir: 'Motionless In White/Scoring the End of the World',
+    sourceRelativePath: 'Motionless In White/Scoring the End of the World/05 - Cyberhex (Slowed + Reverb).flac',
+    matchedRelease: null,
+    inMatchedReleaseTracklist: false,
+    acoustidConfidence: 0.4,
+  });
+
+  const plan = evaluateLibraryPlan(
+    [t1, t2, t3Sibling, t4Slowed],
+    [],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  assert.equal(plan.trackPlans.get('miw-3')?.classification, 'album_track');
+  assert.ok(
+    plan.trackPlans
+      .get('miw-3')
+      ?.targetRelativePath.startsWith('Lossless/Motionless In White/2022 - Scoring the End of the World/')
+  );
+  assert.equal(plan.trackPlans.get('miw-4-slowed')?.classification, 'dj_remix');
+  assert.ok(plan.trackPlans.get('miw-4-slowed')?.targetRelativePath.startsWith('DJ-Remixes/'));
+});
+
+test('Manual batch album_track assignment moves unmatched _Review track cleanly to Lossless/ using existing tags', () => {
+  const reviewTrack = makeTrack({
+    id: 'miw-batch-1',
+    artist: 'Motionless In White',
+    albumArtist: 'Motionless In White',
+    title: 'Disguise',
+    album: 'Disguise',
+    year: '2019',
+    trackNumber: '01',
+    sourceDir: '_Review/Lossless/Motionless In White/Disguise',
+    sourceRelativePath: '_Review/Lossless/Motionless In White/Disguise/01 - Disguise.flac',
+    matchedRelease: null,
+    inMatchedReleaseTracklist: false,
+    acoustidConfidence: 0.0,
+    manualAssignment: 'album_track',
+    pendingReRunTagAndMove: true,
+  });
+
+  const plan = evaluateLibraryPlan(
+    [reviewTrack],
+    [],
+    [],
+    DEFAULT_CONFIG,
+    { decisions: {}, renamedCanonical: {} },
+    { decisions: {}, selectedOriginals: {} }
+  );
+
+  assert.equal(plan.trackPlans.get('miw-batch-1')?.classification, 'album_track');
+  assert.equal(
+    plan.trackPlans.get('miw-batch-1')?.targetRelativePath,
+    'Lossless/Motionless In White/2019 - Disguise/01 - Disguise.flac'
+  );
+});
+
 
 
 
