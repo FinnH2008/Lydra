@@ -18,13 +18,16 @@ import {
   WIZARD_STEPS,
 } from './wizardState';
 
-test('resolveInitialViewMode defaults to selector and honors query params', () => {
+test('resolveInitialViewMode defaults to selector, reuses saved preference, and honors query params', () => {
   assert.equal(resolveInitialViewMode(''), 'selector');
   assert.equal(resolveInitialViewMode('?foo=bar'), 'selector');
+  assert.equal(resolveInitialViewMode('', 'compact'), 'compact');
+  assert.equal(resolveInitialViewMode('', 'advanced'), 'advanced');
+  assert.equal(resolveInitialViewMode('?view=selector', 'advanced'), 'selector');
   assert.equal(resolveInitialViewMode('?autostart=1'), 'advanced');
   assert.equal(resolveInitialViewMode('?autostart=true'), 'advanced');
-  assert.equal(resolveInitialViewMode('?view=compact'), 'compact');
-  assert.equal(resolveInitialViewMode('?view=advanced'), 'advanced');
+  assert.equal(resolveInitialViewMode('?view=compact', 'advanced'), 'compact');
+  assert.equal(resolveInitialViewMode('?view=advanced', 'compact'), 'advanced');
   assert.equal(resolveInitialViewMode('?view=compact&autostart=1'), 'compact');
 });
 

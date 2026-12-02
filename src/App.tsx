@@ -42,7 +42,9 @@ import { EtaTracker } from './engine/eta';
 import {
   AppViewMode,
   createDemoLibrarySample,
+  loadSavedViewMode,
   resolveInitialViewMode,
+  saveViewModePreference,
 } from './engine/wizardState';
 import {
   applyThemeToDocument,
@@ -101,8 +103,16 @@ const INITIAL_CACHE: SqliteCacheState = {
 
 export default function App() {
   const [viewMode, setViewMode] = useState<AppViewMode>(() =>
-    typeof window !== 'undefined' ? resolveInitialViewMode(window.location.search) : 'selector'
+    typeof window !== 'undefined'
+      ? resolveInitialViewMode(window.location.search, loadSavedViewMode())
+      : 'selector'
   );
+
+  useEffect(() => {
+    if (viewMode === 'compact' || viewMode === 'advanced') {
+      saveViewModePreference(viewMode);
+    }
+  }, [viewMode]);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference()
   );

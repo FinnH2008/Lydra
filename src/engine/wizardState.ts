@@ -72,20 +72,51 @@ export function getStepTransitionDirection(from: WizardStepId, to: WizardStepId)
   return getWizardStepIndex(to) >= getWizardStepIndex(from) ? 1 : -1;
 }
 
+export const VIEW_MODE_STORAGE_KEY = 'lydra:preferredViewMode';
+
+export function loadSavedViewMode(): 'compact' | 'advanced' | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (raw === 'compact' || raw === 'advanced') return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveViewModePreference(mode: 'compact' | 'advanced'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
 /**
- * Resolves the startup view mode from URL query parameters.
- * - `?autostart=1` skips the selector directly to `advanced`
+ * Resolves the startup view mode from URL query parameters and saved preference.
  * - `?view=compact` opens the Compact Wizard directly
  * - `?view=advanced` opens the Advanced Dashboard directly
- * - Otherwise asks the user on the View Selector screen (`selector`)
+ * - `?view=selector` forces the View Selector screen
+ * - `?autostart=1` skips the selector directly to `advanced`
+ * - Otherwise reuses the user's last chosen mode (`savedMode`) when available
+ * - On first visit (no saved preference), shows the View Selector screen (`selector`)
  */
-export function resolveInitialViewMode(search: string): AppViewMode {
+export function resolveInitialViewMode(
+  search: string,
+  savedMode: 'compact' | 'advanced' | null = null
+): AppViewMode {
   const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   const viewParam = (params.get('view') ?? '').trim().toLowerCase();
   if (viewParam === 'compact') return 'compact';
   if (viewParam === 'advanced') return 'advanced';
+  if (viewParam === 'selector') return 'selector';
   if (params.get('autostart') === '1' || params.get('autostart') === 'true') {
     return 'advanced';
+  }
+  if (savedMode === 'compact' || savedMode === 'advanced') {
+    return savedMode;
   }
   return 'selector';
 }
