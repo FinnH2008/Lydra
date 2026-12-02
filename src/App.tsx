@@ -974,13 +974,14 @@ export default function App() {
 
   // Fast Review-only rescan (scans ONLY tracks in _Review/ or unmatched/low-confidence — never full library)
   const handleRescanReviewOnly = useCallback(
-    async (options?: { trackIds?: string[]; useAudioId?: boolean }) => {
+    async (options?: { trackIds?: string[]; useAudioId?: boolean; autoApply?: boolean }) => {
       if (queue.status === 'running' || queue.status === 'paused') {
         showToast('Es läuft bereits eine Hintergrund-Aufgabe.');
         return;
       }
 
       const subsetCount = options?.trackIds?.length ?? 0;
+      const autoApply = Boolean(options?.autoApply);
 
       if (backendConnected) {
         const res = await postBackendAction<{
@@ -992,6 +993,7 @@ export default function App() {
           trackIds: options?.trackIds ?? null,
           useAudioId: Boolean(options?.useAudioId),
           rereadTagsFromDisk: true,
+          autoApply,
         });
         if (!res.ok) {
           showToast(`Review-Scan fehlgeschlagen: ${res.error}`);
@@ -1008,9 +1010,11 @@ export default function App() {
           if (q) setQueue(q);
         }
         showToast(
-          subsetCount > 0
-            ? `Schneller Review-Scan für ${subsetCount} Tracks gestartet (Bibliothek wird übersprungen).`
-            : 'Schneller Review-Scan gestartet — nur offene Review-Tracks werden geprüft.'
+          autoApply
+            ? 'Review-Scan & Direkt-Einsortierung gestartet — erkannte Tracks werden sofort getaggt & einsortiert.'
+            : subsetCount > 0
+              ? `Schneller Review-Scan für ${subsetCount} Tracks gestartet (Bibliothek wird übersprungen).`
+              : 'Schneller Review-Scan gestartet — nur offene Review-Tracks werden geprüft.'
         );
         return;
       }

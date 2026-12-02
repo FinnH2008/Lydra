@@ -105,7 +105,7 @@ interface CompactWizardViewProps {
   onResumeQueue: () => void;
   onRetryFailedLookups: (options?: { includeUnmatched?: boolean }) => void;
   onRetagWithAudioId: (options: { scope: 'review' | 'all' }) => void;
-  onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean }) => void;
+  onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean; autoApply?: boolean }) => void;
   onBatchReviewAssign: (trackIds: string[], assignment: ManualAssignment) => void;
   onSetClusterDecision: (clusterId: string, status: ArtistClusterStatus) => void;
   onResolveAllFuzzy: () => void;
@@ -1969,6 +1969,7 @@ export function CompactWizardView({
                             <ReviewBatchPanel
                               reviewTracks={reviewTracks}
                               backendConnected={backendConnected}
+                              backupConfirmed={Boolean(journal.backupConfirmedAt)}
                               queueBusy={queueBusy}
                               onRescanReview={onRescanReviewOnly}
                               onBatchAssign={onBatchReviewAssign}

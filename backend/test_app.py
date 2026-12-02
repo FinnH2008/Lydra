@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -1132,6 +1133,365 @@ class LydraBackendTestCase(unittest.TestCase):
         self.assertTrue(lydra_app._is_mb_circuit_open())
         lydra_app._record_mb_result(True)
         self.assertFalse(lydra_app._is_mb_circuit_open())
+
+    def test_album_first_pre_resolver_skips_mb_and_isolates_slowed_reverb(self) -> None:
+        """Album-First loest einen Album-Ordner in 1 iTunes-Suche + 1 Lookup auf (0 MB-Calls fuer Studio-Tracks) und isoliert Slowed+Reverb."""
+        folder = "Unsorted/Motionless in White - Scoring"
+        tracks = [
+            {
+                "id": "t-1",
+                "fileName": "01 - Meltdown.flac",
+                "sourceRelativePath": f"{folder}/01 - Meltdown.flac",
+                "sourceDir": folder,
+                "artist": "Motionless in White",
+                "albumArtist": "Motionless in White",
+                "title": "Meltdown",
+                "album": "Scoring the End of the World",
+                "trackNumber": "01",
+                "durationSec": 268,
+                "codec": "flac",
+                "originalTags": {
+                    "artist": "Motionless in White",
+                    "title": "Meltdown",
+                    "album": "Scoring the End of the World",
+                },
+            },
+            {
+                "id": "t-2",
+                "fileName": "02 - Sign of Life.flac",
+                "sourceRelativePath": f"{folder}/02 - Sign of Life.flac",
+                "sourceDir": folder,
+                "artist": "Motionless in White",
+                "albumArtist": "Motionless in White",
+                "title": "Sign of Life",
+                "album": "Scoring the End of the World",
+                "trackNumber": "02",
+                "durationSec": 221,
+                "codec": "flac",
+                "originalTags": {
+                    "artist": "Motionless in White",
+                    "title": "Sign of Life",
+                    "album": "Scoring the End of the World",
+                },
+            },
+            {
+                "id": "t-3",
+                "fileName": "03 - Meltdown (Slowed + Reverb).mp3",
+                "sourceRelativePath": f"{folder}/03 - Meltdown (Slowed + Reverb).mp3",
+                "sourceDir": folder,
+                "artist": "Motionless in White",
+                "albumArtist": "Motionless in White",
+                "title": "Meltdown (Slowed + Reverb)",
+                "album": "Scoring the End of the World",
+                "trackNumber": "03",
+                "durationSec": 310,
+                "codec": "mp3",
+                "originalTags": {
+                    "artist": "Motionless in White",
+                    "title": "Meltdown (Slowed + Reverb)",
+                    "album": "Scoring the End of the World",
+                },
+            },
+        ]
+
+        itunes_search_calls = 0
+        itunes_lookup_calls = 0
+        mb_calls = 0
+
+        def fake_http_get_json(url: str, headers=None, timeout=7):
+            nonlocal itunes_search_calls, itunes_lookup_calls, mb_calls
+            if "itunes.apple.com/search" in url:
+                if "entity=album" in url:
+                    itunes_search_calls += 1
+                    return {
+                        "results": [
+                            {
+                                "collectionId": 1612345678,
+                                "collectionName": "Scoring the End of the World",
+                                "artistName": "Motionless In White",
+                                "trackCount": 12,
+                                "releaseDate": "2022-06-10T07:00:00Z",
+                                "primaryGenreName": "Metal",
+                                "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/cover/100x100bb.jpg",
+                            }
+                        ]
+                    }
+                return {"results": []}
+            if "itunes.apple.com/lookup" in url:
+                itunes_lookup_calls += 1
+                return {
+                    "results": [
+                        {
+                            "wrapperType": "collection",
+                            "collectionId": 1612345678,
+                            "collectionName": "Scoring the End of the World",
+                            "artistName": "Motionless In White",
+                            "trackCount": 12,
+                            "releaseDate": "2022-06-10T07:00:00Z",
+                            "primaryGenreName": "Metal",
+                            "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/cover/100x100bb.jpg",
+                        },
+                        {
+                            "wrapperType": "track",
+                            "trackId": 1001,
+                            "trackNumber": 1,
+                            "trackName": "Meltdown",
+                            "artistName": "Motionless In White",
+                            "trackTimeMillis": 268000,
+                        },
+                        {
+                            "wrapperType": "track",
+                            "trackId": 1002,
+                            "trackNumber": 2,
+                            "trackName": "Sign of Life",
+                            "artistName": "Motionless In White",
+                            "trackTimeMillis": 221000,
+                        },
+                    ]
+                }
+            if "musicbrainz.org" in url:
+                mb_calls += 1
+                return {"recordings": []}
+            if "api.deezer.com" in url:
+                return {"data": []}
+            if "lrclib.net" in url:
+                return []
+            return None
+
+        cfg = lydra_app.build_server_config()
+        cfg["fetchLyrics"] = False
+
+        async def run_flow():
+            bundles = await lydra_app._pre_resolve_album_folders(tracks, [0, 1, 2], force_refresh=True)
+            out = []
+            mb_after_studio = 0
+            for idx, trk in enumerate(tracks):
+                upd, _hit, _err = await lydra_app.lookup_track_metadata(
+                    trk, cfg, force_refresh=True, album_bundle=bundles.get(idx)
+                )
+                out.append(upd)
+                if idx == 1:
+                    mb_after_studio = mb_calls
+            return bundles, out, mb_after_studio
+
+        def fake_http_get_json_status(url: str, headers=None, timeout=7):
+            return fake_http_get_json(url, headers=headers, timeout=timeout), 200
+
+        with patch.object(lydra_app, "_http_get_json", side_effect=fake_http_get_json), patch.object(
+            lydra_app, "_http_get_json_status", side_effect=fake_http_get_json_status
+        ), patch.object(lydra_app, "ENABLE_SHAZAMIO", False):
+            bundles, results, mb_after_studio = asyncio.run(run_flow())
+
+        self.assertEqual(itunes_search_calls, 1)
+        self.assertEqual(itunes_lookup_calls, 1)
+        self.assertEqual(len(bundles), 3)
+        # 0 MusicBrainz calls needed for the 2 studio tracks matched via Album-First!
+        self.assertEqual(mb_after_studio, 0)
+
+        # Studio tracks 1 & 2 matched directly via Album-First bundle with >= 0.90 confidence and 1200px cover
+        self.assertGreaterEqual(float(results[0]["acoustidConfidence"]), 0.90)
+        self.assertEqual(results[0]["matchedRelease"]["title"], "Scoring the End of the World")
+        self.assertEqual(results[0]["trackNumber"], "01")
+        self.assertIn("1200x1200bb.jpg", str((results[0].get("cover") or {}).get("imageUrl") or ""))
+
+        self.assertGreaterEqual(float(results[1]["acoustidConfidence"]), 0.90)
+        self.assertEqual(results[1]["matchedRelease"]["title"], "Scoring the End of the World")
+        self.assertEqual(results[1]["trackNumber"], "02")
+
+        # Slowed + Reverb track 3 MUST NOT match the studio album!
+        self.assertIsNone(results[2].get("matchedRelease"))
+        self.assertLess(float(results[2].get("acoustidConfidence") or 0.0), 0.85)
+
+    def test_review_rescan_auto_apply_respects_backup_gate_and_moves_rescued_tracks(self) -> None:
+        """Review-Auto-Apply bleibt ohne Backup strikt Read-Only und sortiert nach Backup-Bestaetigung atomar + mit Journal ein."""
+        rev_rel = "_Review/Lossless/Motionless in White/01 - Meltdown.flac"
+        rev_file = self.music_dir / rev_rel
+        _make_minimal_flac(rev_file, title="Meltdown", artist="Motionless in White")
+
+        initial_state = {
+            "tracks": [
+                {
+                    "id": "trk-rev-miw",
+                    "fileName": "01 - Meltdown.flac",
+                    "sourceRelativePath": rev_rel,
+                    "sourceDir": "_Review/Lossless/Motionless in White",
+                    "extension": ".flac",
+                    "codec": "flac",
+                    "bitrateKbps": 950,
+                    "bitDepth": 16,
+                    "sampleRateHz": 44100,
+                    "durationSec": 268,
+                    "artist": "Motionless in White",
+                    "albumArtist": "Motionless in White",
+                    "title": "Meltdown",
+                    "album": "Scoring the End of the World",
+                    "trackNumber": "01",
+                    "year": "2022",
+                    "acoustidConfidence": 0.40,
+                    "matchedRelease": None,
+                    "originalTags": {
+                        "artist": "Motionless in White",
+                        "title": "Meltdown",
+                        "album": "Scoring the End of the World",
+                    },
+                    "status": "analyzed",
+                }
+            ],
+            "companions": [],
+            "leftovers": [],
+            "mode1Completed": True,
+            "mode2Completed": False,
+            "mode3Completed": False,
+        }
+        lydra_app.save_persisted_state(initial_state)
+
+        async def fake_lookup(track, cfg, force_refresh=False, use_audio_id=False, album_bundle=None):
+            upd = dict(track)
+            upd["acoustidConfidence"] = 0.95
+            upd["matchedRelease"] = {
+                "releaseId": "itunes-alb-scoring",
+                "title": "Scoring the End of the World",
+                "albumArtist": "Motionless in White",
+                "year": "2022",
+                "isCompilation": False,
+                "trackCount": 12,
+                "tracklist": [{"position": 1, "title": "Meltdown", "durationSec": 268}],
+            }
+            upd["sourceCandidates"] = [
+                {
+                    "source": "Apple Music / iTunes",
+                    "confidence": 0.95,
+                    "artist": "Motionless in White",
+                    "albumArtist": "Motionless in White",
+                    "title": "Meltdown",
+                    "album": "Scoring the End of the World",
+                    "year": "2022",
+                }
+            ]
+            return upd, False, None
+
+        # 1) OHNE Backup-Bestaetigung darf auto_apply=True KEINE Datei verschieben!
+        with patch.object(lydra_app, "lookup_track_metadata", side_effect=fake_lookup), patch.object(
+            lydra_app, "_pre_resolve_album_folders", AsyncMock(return_value={})
+        ):
+            asyncio.run(
+                lydra_app._run_rescan_review_job(
+                    use_audio_id=False,
+                    reread_tags=False,
+                    auto_apply=True,
+                )
+            )
+        self.assertTrue(rev_file.exists(), "Ohne Backup darf autoApply keine Datei verschieben.")
+
+        # Track wieder als review-Kandidat markieren & Backup bestaetigen
+        lydra_app.save_persisted_state(initial_state)
+        journal = lydra_app.load_journal()
+        journal["backupConfirmedAt"] = "2026-12-01T12:00:00Z"
+        lydra_app.save_journal(journal)
+
+        # 2) MIT Backup-Bestaetigung taggt & verschiebt auto_apply=True atomar + schreibt Rollback-Journal!
+        with patch.object(lydra_app, "lookup_track_metadata", side_effect=fake_lookup), patch.object(
+            lydra_app, "_pre_resolve_album_folders", AsyncMock(return_value={})
+        ):
+            asyncio.run(
+                lydra_app._run_rescan_review_job(
+                    use_audio_id=False,
+                    reread_tags=False,
+                    auto_apply=True,
+                )
+            )
+
+        expected_dst = self.music_dir / "Lossless/Motionless in White/2022 - Scoring the End of the World/01 - Meltdown.flac"
+        self.assertFalse(rev_file.exists())
+        self.assertTrue(expected_dst.exists())
+
+        after_state = lydra_app.load_persisted_state()
+        self.assertEqual(
+            after_state["tracks"][0]["sourceRelativePath"],
+            "Lossless/Motionless in White/2022 - Scoring the End of the World/01 - Meltdown.flac",
+        )
+        self.assertEqual(after_state["tracks"][0]["status"], "moved")
+
+        after_journal = lydra_app.load_journal()
+        kinds = {e.get("kind") for e in after_journal.get("entries") or []}
+        self.assertIn("tag_track", kinds)
+        self.assertIn("move_track", kinds)
+
+    def test_new_music_inbox_album_context_sibling_rescue_and_slowed_isolation(self) -> None:
+        """New Musik rettet kompatible Studio-Geschwister via Album-Kontext, isoliert Slowed+Reverb aber strikt nach DJ-Remixes/."""
+        inbox_dir = lydra_app.ensure_new_music_dir()
+        alb_dir = inbox_dir / "Motionless in White - Scoring"
+        f1 = alb_dir / "01 - Meltdown.flac"
+        f2 = alb_dir / "02 - Sign of Life.flac"
+        f3 = alb_dir / "03 - Cyberhex.flac"
+        f4 = alb_dir / "04 - Cyberhex (Slowed + Reverb).flac"
+        for fp, title in [
+            (f1, "Meltdown"),
+            (f2, "Sign of Life"),
+            (f3, "Cyberhex"),
+            (f4, "Cyberhex (Slowed + Reverb)"),
+        ]:
+            _make_minimal_flac(fp, title=title, artist="Motionless in White")
+            audio = FLAC(fp)
+            audio["album"] = "Scoring the End of the World"
+            audio.save()
+
+        rel_obj = {
+            "releaseId": "rel-scoring-2022",
+            "title": "Scoring the End of the World",
+            "albumArtist": "Motionless in White",
+            "year": "2022",
+            "isCompilation": False,
+            "trackCount": 12,
+            "tracklist": [
+                {"position": 1, "title": "Meltdown", "durationSec": 268},
+                {"position": 2, "title": "Sign of Life", "durationSec": 221},
+                {"position": 3, "title": "Cyberhex", "durationSec": 275},
+            ],
+        }
+
+        async def fake_lookup(track, cfg, force_refresh=False, use_audio_id=False, album_bundle=None):
+            upd = dict(track)
+            title = str(upd.get("title") or "")
+            if title in ("Meltdown", "Sign of Life"):
+                upd["acoustidConfidence"] = 0.95
+                upd["matchedRelease"] = dict(rel_obj)
+                upd["sourceCandidates"] = [
+                    {
+                        "source": "Apple Music / iTunes",
+                        "confidence": 0.95,
+                        "artist": "Motionless in White",
+                        "albumArtist": "Motionless in White",
+                        "title": title,
+                        "album": "Scoring the End of the World",
+                        "year": "2022",
+                    }
+                ]
+            else:
+                # Sibling Cyberhex & Slowed+Reverb bekommen niedrige Konfidenz ohne Release
+                upd["acoustidConfidence"] = 0.45
+                upd["matchedRelease"] = None
+            return upd, False, None
+
+        with patch.object(lydra_app, "lookup_track_metadata", side_effect=fake_lookup), patch.object(
+            lydra_app, "_pre_resolve_album_folders", AsyncMock(return_value={})
+        ):
+            res = asyncio.run(lydra_app.process_new_music_inbox(force_settle=True))
+
+        self.assertEqual(res["processed"], 4)
+        by_title = {r["title"]: r for r in res["imported"]}
+        self.assertEqual(by_title["Meltdown"]["classification"], "album_track")
+        self.assertEqual(by_title["Sign of Life"]["classification"], "album_track")
+        # Studio sibling Cyberhex MUST be rescued via Album-Context Sibling Rescue!
+        self.assertEqual(by_title["Cyberhex"]["classification"], "album_track")
+        self.assertTrue(
+            by_title["Cyberhex"]["targetPath"].startswith(
+                "Lossless/Motionless in White/2022 - Scoring the End of the World/"
+            )
+        )
+        # Slowed + Reverb variant MUST stay strictly isolated in DJ-Remixes/!
+        self.assertEqual(by_title["Cyberhex (Slowed + Reverb)"]["classification"], "dj_remix")
+        self.assertTrue(by_title["Cyberhex (Slowed + Reverb)"]["targetPath"].startswith("DJ-Remixes/"))
 
 
 if __name__ == "__main__":

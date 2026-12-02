@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.4.1';
+export const APP_VERSION = '1.5.0';
 export const CHANGELOG_STORAGE_KEY = 'lydra:lastSeenChangelogVersion';
 
 export type ChangelogCategory = 'feature' | 'improvement' | 'fix';
@@ -19,8 +19,41 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
-    version: '1.4.1',
+    version: '1.5.0',
     date: 'Neu',
+    title: 'Album-First Turbo-Engine, parallele Worker & 1-Klick Review-Sortierung',
+    summary:
+      'Bis zu 15× schnellere Phase-1-Analyse dank Album-First Vorauflösung, 4 parallelen Workern, parallelen Fallbacks, realistischer Zeitprognose und 1-Klick „Scannen & einsortieren“ direkt aus _Review/.',
+    items: [
+      {
+        category: 'feature',
+        title: 'Album-First Turbo-Engine (1 Abfrage pro Album statt pro Song)',
+        description:
+          'Album-Ordner mit ≥ 2 Tracks werden jetzt vorab mit einer einzigen Katalog-Abfrage (Apple Music / iTunes + Deezer-Fallback) aufgelöst und alle Songs in < 1 ms lokal gegen die vollständige Trackliste verifiziert — spart ~90 % der Einzel-API-Aufrufe bei striktem Slowed/Reverb-Schutz.',
+      },
+      {
+        category: 'improvement',
+        title: '4 parallele Analyse-Worker, parallele Cover/Lyrics & 12 s Shazam-Snippet',
+        description:
+          'Phase 1, Review-Scan und „New Musik“ arbeiten jetzt mit 4 parallelen Workern, parallelen Deezer + Apple Music Fallbacks, parallelem Cover/Lyrics-Abruf (überspringt Cover-Download bei eingebettetem Cover) sowie einem 12-Sekunden-Snippet für ShazamIO statt Voll-Upload.',
+      },
+      {
+        category: 'feature',
+        title: '1-Klick „Scannen & einsortieren“ im Review-Panel',
+        description:
+          'Bei bestätigtem Backup können neu erkannte _Review/-Tracks nach dem schnellen Review-Scan direkt automatisch getaggt und atomar in die Bibliothek einsortiert werden — inkl. vollständigem Rollback-Journal, .lrc-Mitnahme und Handy-Ansicht.',
+      },
+      {
+        category: 'improvement',
+        title: 'Einheitliche Album-Kontext-Rettung in „New Musik“ & realistische Restzeit',
+        description:
+          'Auch der Drop-Ordner „New Musik“ nutzt jetzt Album-First + Album-Kontext-Rettung für hineingezogene Alben. Die ETA misst den echten pausenbereinigten Durchsatz (EWMA) und skaliert dank adaptiver Speicherung sauber für große Bibliotheken.',
+      },
+    ],
+  },
+  {
+    version: '1.4.1',
+    date: 'Vorherig',
     title: 'Schneller Review-Scan, Apple Music-Fallback & Erkennungs-Fixes',
     summary:
       'Deutlich weniger Fehl-Reviews bei bekannten Studio-Alben (z. B. Rock/Metal/Pop) plus blitzschnelles Nach-Scannen einzelner Review-Tracks oder Gruppen — ohne Komplett-Scan.',

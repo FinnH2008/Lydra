@@ -330,7 +330,7 @@ async def _app_lifespan(_app: FastAPI):
             active_task.cancel()
 
 
-app = FastAPI(title="Lydra", version="1.4.1", lifespan=_app_lifespan)
+app = FastAPI(title="Lydra", version="1.5.0", lifespan=_app_lifespan)
 
 _default_cors = (
     "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
@@ -2186,11 +2186,359 @@ async def _fetch_mb_recording_by_id(mb_recording_id: str) -> Optional[Dict[str, 
     return data
 
 
+async def _resolve_album_release_cached(
+    artist: str,
+    album: str,
+    expected_track_count: int = 0,
+    force_refresh: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Loest ein komplettes Studio-Album mit genau 1 Katalog-Abfrage (iTunes -> Deezer) inkl. voller Trackliste auf.
+    Spart bei einem 14-Track-Album 13+ Einzel-API-Calls und verhindert einzelne Review-Ausreisser."""
+    clean_artist = _clean_query_artist(artist) or artist.strip()
+    clean_album = _clean_query_title(album) or album.strip()
+    if not clean_album or _is_unknown_artist(clean_artist):
+        return None
+
+    orig_alb_blob = f"{artist} {album}"
+    alb_key = hashlib.sha1(
+        f"v1|{clean_artist.lower()}|{clean_album.lower()}".encode("utf-8")
+    ).hexdigest()
+    if not force_refresh:
+        cached = cache_get("album_release", alb_key)
+        if cached is not None:
+            return cached if cached.get("release") else None
+
+    is_va_input = clean_artist.lower() in ("various artists", "various")
+    it_search: Optional[Dict[str, Any]] = None
+    dz_search: Optional[Dict[str, Any]] = None
+
+    # 1. Apple Music / iTunes Album-Suche + 1x /lookup?entity=song (volle Trackliste + 1200px Cover!)
+    term = re.sub(r"\s{2,}", " ", f"{'' if is_va_input else clean_artist} {clean_album}").strip()
+    if term:
+        await itunes_limiter.acquire()
+        it_search_url = f"https://itunes.apple.com/search?term={quote(term)}&entity=album&limit=6"
+        it_search = await asyncio.to_thread(
+            _http_get_json, it_search_url, {"User-Agent": MB_USER_AGENT}
+        )
+        best_col: Optional[Tuple[float, Dict[str, Any]]] = None
+        for col in (it_search or {}).get("results") or []:
+            if not isinstance(col, dict):
+                continue
+            c_art = str(col.get("artistName") or "").strip()
+            c_alb = str(col.get("collectionName") or "").strip()
+            if not c_alb:
+                continue
+            if _is_speed_reverb_mismatch(orig_alb_blob, f"{c_art} {c_alb}"):
+                continue
+            art_sim = (
+                1.0
+                if is_va_input and c_art.lower() in ("various artists", "various")
+                else max(
+                    _token_similarity(artist, c_art),
+                    _token_similarity(clean_artist, _clean_query_artist(c_art)),
+                )
+            )
+            alb_sim = max(
+                _token_similarity(album, c_alb),
+                _token_similarity(clean_album, _clean_query_title(c_alb)),
+            )
+            if art_sim < 0.72 or alb_sim < 0.72:
+                continue
+            c_cnt = int(col.get("trackCount") or 0)
+            score = 0.45 * art_sim + 0.55 * alb_sim
+            if expected_track_count > 0 and c_cnt > 0:
+                if c_cnt >= expected_track_count:
+                    score += 0.04
+                score -= min(0.12, abs(c_cnt - expected_track_count) * 0.008)
+            if best_col is None or score > best_col[0]:
+                best_col = (score, col)
+
+        if best_col is not None and best_col[1].get("collectionId"):
+            col_id = best_col[1]["collectionId"]
+            await itunes_limiter.acquire()
+            lookup_url = f"https://itunes.apple.com/lookup?id={quote(str(col_id))}&entity=song"
+            lookup_data = await asyncio.to_thread(
+                _http_get_json, lookup_url, {"User-Agent": MB_USER_AGENT}
+            )
+            results = (lookup_data or {}).get("results") or []
+            col_meta = best_col[1]
+            tracklist: List[Dict[str, Any]] = []
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("wrapperType") == "collection":
+                    col_meta = item
+                elif item.get("wrapperType") == "track" and item.get("kind") in (None, "song"):
+                    t_title = str(item.get("trackName") or "").strip()
+                    if not t_title:
+                        continue
+                    tracklist.append(
+                        {
+                            "position": int(item.get("trackNumber") or (len(tracklist) + 1)),
+                            "title": t_title,
+                            "artist": str(item.get("artistName") or col_meta.get("artistName") or "").strip(),
+                            "durationSec": int(round(float(item.get("trackTimeMillis") or 0) / 1000.0)),
+                        }
+                    )
+            if tracklist:
+                c_art = str(col_meta.get("artistName") or artist).strip()
+                c_alb = str(col_meta.get("collectionName") or album).strip()
+                c_year = str(col_meta.get("releaseDate") or "")[:4]
+                c_genre = str(col_meta.get("primaryGenreName") or "").strip()
+                raw_art = str(col_meta.get("artworkUrl100") or col_meta.get("artworkUrl60") or "").strip()
+                c_cov = re.sub(r"/\d+x\d+bb\.", "/1200x1200bb.", raw_art) if raw_art else ""
+                bundle = {
+                    "provider": "itunes",
+                    "coverUrl": c_cov,
+                    "coverSource": "Apple Music / iTunes",
+                    "genre": c_genre,
+                    "year": c_year,
+                    "release": {
+                        "releaseId": f"itunes-{col_id}",
+                        "title": c_alb,
+                        "albumArtist": c_art,
+                        "year": c_year,
+                        "country": str(col_meta.get("country") or "XW"),
+                        "format": "Digital Media (Apple Music / iTunes)",
+                        "trackCount": max(len(tracklist), int(col_meta.get("trackCount") or len(tracklist))),
+                        "isCompilation": c_art.lower() in ("various artists", "various"),
+                        "isRemixAlbum": (
+                            "remix" in c_alb.lower()
+                            or bool(_detect_speed_reverb_variants(c_alb))
+                        ),
+                        "matchScore": round(min(0.96, best_col[0]), 2),
+                        "tracklist": tracklist,
+                    },
+                }
+                cache_put("album_release", alb_key, bundle)
+                return bundle
+
+    # 2. Deezer Album-Suche + 1x /album/<id> Fallback (volle Trackliste + 1000px Cover)
+    if term:
+        await deezer_limiter.acquire()
+        dz_search_url = f"https://api.deezer.com/search/album?q={quote(term)}&limit=6"
+        dz_search = await asyncio.to_thread(
+            _http_get_json, dz_search_url, {"User-Agent": MB_USER_AGENT}
+        )
+        best_dz_alb: Optional[Tuple[float, Dict[str, Any]]] = None
+        for alb_item in (dz_search or {}).get("data") or []:
+            if not isinstance(alb_item, dict):
+                continue
+            d_art = str((alb_item.get("artist") or {}).get("name") or "").strip()
+            d_alb = str(alb_item.get("title") or "").strip()
+            if not d_alb:
+                continue
+            if _is_speed_reverb_mismatch(orig_alb_blob, f"{d_art} {d_alb}"):
+                continue
+            art_sim = (
+                1.0
+                if is_va_input and d_art.lower() in ("various artists", "various")
+                else max(
+                    _token_similarity(artist, d_art),
+                    _token_similarity(clean_artist, _clean_query_artist(d_art)),
+                )
+            )
+            alb_sim = max(
+                _token_similarity(album, d_alb),
+                _token_similarity(clean_album, _clean_query_title(d_alb)),
+            )
+            if art_sim < 0.72 or alb_sim < 0.72:
+                continue
+            d_cnt = int(alb_item.get("nb_tracks") or 0)
+            score = 0.45 * art_sim + 0.55 * alb_sim
+            if expected_track_count > 0 and d_cnt > 0:
+                if d_cnt >= expected_track_count:
+                    score += 0.04
+                score -= min(0.12, abs(d_cnt - expected_track_count) * 0.008)
+            if best_dz_alb is None or score > best_dz_alb[0]:
+                best_dz_alb = (score, alb_item)
+
+        if best_dz_alb is not None and best_dz_alb[1].get("id"):
+            dz_id = best_dz_alb[1]["id"]
+            await deezer_limiter.acquire()
+            dz_detail_url = f"https://api.deezer.com/album/{quote(str(dz_id))}"
+            dz_detail = await asyncio.to_thread(
+                _http_get_json, dz_detail_url, {"User-Agent": MB_USER_AGENT}
+            )
+            raw_trks = ((dz_detail or {}).get("tracks") or {}).get("data") or []
+            tracklist = []
+            for idx_t, t_item in enumerate(raw_trks, start=1):
+                if not isinstance(t_item, dict):
+                    continue
+                t_title = str(t_item.get("title") or "").strip()
+                if not t_title:
+                    continue
+                tracklist.append(
+                    {
+                        "position": int(t_item.get("track_position") or idx_t),
+                        "title": t_title,
+                        "artist": str((t_item.get("artist") or {}).get("name") or "").strip(),
+                        "durationSec": int(t_item.get("duration") or 0),
+                    }
+                )
+            if tracklist:
+                d_art = str(((dz_detail or {}).get("artist") or {}).get("name") or (best_dz_alb[1].get("artist") or {}).get("name") or artist).strip()
+                d_alb = str((dz_detail or {}).get("title") or best_dz_alb[1].get("title") or album).strip()
+                d_year = str((dz_detail or {}).get("release_date") or "")[:4]
+                genres_data = ((dz_detail or {}).get("genres") or {}).get("data") or []
+                d_genre = str(genres_data[0].get("name") or "").strip() if genres_data and isinstance(genres_data[0], dict) else ""
+                d_cov = str((dz_detail or {}).get("cover_xl") or best_dz_alb[1].get("cover_xl") or best_dz_alb[1].get("cover_big") or "").strip()
+                bundle = {
+                    "provider": "deezer",
+                    "coverUrl": d_cov,
+                    "coverSource": "Deezer High-Res",
+                    "genre": d_genre,
+                    "year": d_year,
+                    "release": {
+                        "releaseId": f"deezer-{dz_id}",
+                        "title": d_alb,
+                        "albumArtist": d_art,
+                        "year": d_year,
+                        "country": "XW",
+                        "format": "Digital Media (Deezer)",
+                        "trackCount": max(len(tracklist), int((dz_detail or {}).get("nb_tracks") or len(tracklist))),
+                        "isCompilation": d_art.lower() in ("various artists", "various"),
+                        "isRemixAlbum": (
+                            "remix" in d_alb.lower()
+                            or bool(_detect_speed_reverb_variants(d_alb))
+                        ),
+                        "matchScore": round(min(0.95, best_dz_alb[0]), 2),
+                        "tracklist": tracklist,
+                    },
+                }
+                cache_put("album_release", alb_key, bundle)
+                return bundle
+
+    # Negativ-Cache nur speichern, wenn mindestens ein Dienst erreichbar war
+    if it_search is not None or (term and dz_search is not None):
+        cache_put("album_release", alb_key, {})
+    return None
+
+
+def _match_track_against_album_bundle(
+    track: Dict[str, Any],
+    album_bundle: Dict[str, Any],
+    orig_context: str = "",
+) -> Optional[Tuple[float, Dict[str, Any]]]:
+    """Matcht einen Track lokal in < 1 ms streng gegen eine voraufgeloeste Album-Trackliste."""
+    rel = album_bundle.get("release")
+    if not isinstance(rel, dict):
+        return None
+    tracklist = rel.get("tracklist") or []
+    if not tracklist:
+        return None
+    t_artist = str(track.get("artist") or "").strip()
+    t_title = str(track.get("title") or "").strip()
+    t_album = str(track.get("album") or "").strip()
+    t_dur = int(track.get("durationSec") or 0)
+    raw_tn = str(track.get("trackNumber") or "").strip()
+    t_pos = int(raw_tn) if raw_tn.isdigit() else 0
+    alb_artist = str(rel.get("albumArtist") or t_artist).strip()
+    alb_title = str(rel.get("title") or t_album).strip()
+    is_comp = bool(rel.get("isCompilation"))
+
+    best: Optional[Tuple[float, Dict[str, Any]]] = None
+    for item in tracklist:
+        if not isinstance(item, dict):
+            continue
+        cand_title = str(item.get("title") or "").strip()
+        if not cand_title:
+            continue
+        cand_artist = str(item.get("artist") or alb_artist).strip() or t_artist
+        cand_dur = int(item.get("durationSec") or 0)
+        cand_pos = int(item.get("position") or 0)
+        sc = _score_text_candidate(
+            t_artist if (is_comp or not _is_unknown_artist(t_artist)) else alb_artist,
+            t_title,
+            t_dur,
+            cand_artist,
+            cand_title,
+            cand_dur,
+            0.94,
+            cand_album=alb_title,
+            orig_album=t_album,
+            orig_context=orig_context,
+        )
+        if sc <= 0.0:
+            continue
+        if t_pos > 0 and cand_pos > 0 and t_pos == cand_pos:
+            sc = min(0.97, round(sc + 0.03, 2))
+        if best is None or sc > best[0]:
+            best = (sc, item)
+    return best
+
+
+async def _pre_resolve_album_folders(
+    tracks: List[Dict[str, Any]],
+    indices: List[int],
+    force_refresh: bool = False,
+) -> Dict[int, Dict[str, Any]]:
+    """Gruppiert Tracks nach (sourceDir, album) und loest jedes Album mit >= 2 Tracks in 1 Katalog-Abfrage auf."""
+    groups: Dict[Tuple[str, str], List[int]] = {}
+    for idx in indices:
+        if idx < 0 or idx >= len(tracks):
+            continue
+        t = tracks[idx]
+        if not isinstance(t, dict):
+            continue
+        alb = str(t.get("album") or "").strip()
+        sdir = str(t.get("sourceDir") or "").strip()
+        if not alb or not sdir:
+            continue
+        key = (sdir.lower(), _norm_cmp(alb))
+        if key[1]:
+            groups.setdefault(key, []).append(idx)
+
+    album_jobs: List[Tuple[str, str, List[int]]] = []
+    for _key, idxs in groups.items():
+        if len(idxs) < 2:
+            continue
+        # Dominanten Kuenstler des Album-Ordners bestimmen
+        artist_counts: Dict[str, int] = {}
+        sample_album = ""
+        for i in idxs:
+            t = tracks[i]
+            if not sample_album:
+                sample_album = str(t.get("album") or "").strip()
+            a = str(t.get("albumArtist") or t.get("artist") or "").strip()
+            if a and not _is_unknown_artist(a):
+                artist_counts[a] = artist_counts.get(a, 0) + 1
+        if not artist_counts or not sample_album:
+            continue
+        dominant_artist = max(artist_counts.items(), key=lambda kv: kv[1])[0]
+        if len(artist_counts) >= 4 and dominant_artist.lower() != "various artists":
+            dominant_artist = "Various Artists"
+        album_jobs.append((dominant_artist, sample_album, idxs))
+
+    if not album_jobs:
+        return {}
+
+    result_by_idx: Dict[int, Dict[str, Any]] = {}
+
+    async def _resolve_one(_pos: int, job: Tuple[str, str, List[int]]) -> None:
+        dom_artist, alb_name, idxs = job
+        bundle = await _resolve_album_release_cached(
+            dom_artist, alb_name, expected_track_count=len(idxs), force_refresh=force_refresh
+        )
+        if bundle and bundle.get("release"):
+            for i in idxs:
+                result_by_idx[i] = bundle
+
+    await _run_parallel_workers(album_jobs, _resolve_one, concurrency=ANALYZE_CONCURRENCY)
+    if result_by_idx:
+        print(
+            f"[Lydra] Album-First Turbo: {len(set(id(b) for b in result_by_idx.values()))} Alben voraufgeloest ({len(result_by_idx)} Tracks direkt zuordenbar).",
+            flush=True,
+        )
+    return result_by_idx
+
+
 async def lookup_track_metadata(
     track: Dict[str, Any],
     cfg: Dict[str, Any],
     force_refresh: bool = False,
     use_audio_id: bool = False,
+    album_bundle: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], bool, Optional[str]]:
     """Fuehrt gecachte, rate-limitierte Live-Abfragen fuer einen Track aus (Read-Only).
     Mit use_audio_id=True wird die Audio-Wellenform (AcoustID / ShazamIO) priorisiert,
@@ -2245,8 +2593,52 @@ async def lookup_track_metadata(
     )
     active_orig_context = "" if has_untagged_mystery_audio else orig_context
 
+    # 5a-0. Album-First Turbo-Match (0 API-Calls: lokaler Abgleich gegen voraufgeloeste Album-Trackliste!)
+    album_prematched = False
+    if album_bundle and not use_audio_id:
+        alb_match = _match_track_against_album_bundle(
+            track, album_bundle, orig_context=active_orig_context
+        )
+        if alb_match is not None and alb_match[0] >= threshold:
+            alb_score, alb_item = alb_match
+            rel_obj = album_bundle["release"]
+            alb_provider = str(album_bundle.get("provider") or "itunes")
+            alb_art = str(alb_item.get("artist") or rel_obj.get("albumArtist") or artist).strip()
+            alb_tit = str(alb_item.get("title") or title).strip()
+            alb_pos = int(alb_item.get("position") or track_pos or 1)
+            alb_year = str(album_bundle.get("year") or rel_obj.get("year") or verified_year).strip()
+            alb_genre = str(album_bundle.get("genre") or "").strip()
+            alb_cov = str(album_bundle.get("coverUrl") or "").strip()
+            if alb_cov and not fallback_cover_url:
+                fallback_cover_url = alb_cov
+                fallback_cover_source = str(album_bundle.get("coverSource") or "Apple Music / iTunes")
+            if alb_genre and not verified_genre:
+                verified_genre = alb_genre
+            if alb_year and not verified_year:
+                verified_year = alb_year
+            available_releases.append(rel_obj)
+            matched_release = rel_obj
+            active_source = alb_provider
+            confidence = max(confidence, alb_score)
+            candidates.append(
+                {
+                    "provider": alb_provider,
+                    "artist": alb_art,
+                    "albumArtist": str(rel_obj.get("albumArtist") or alb_art),
+                    "title": alb_tit,
+                    "album": str(rel_obj.get("title") or album),
+                    "year": alb_year,
+                    "genre": alb_genre,
+                    "trackNumber": str(alb_pos).zfill(2) if alb_pos > 0 else "",
+                    "confidence": alb_score,
+                    "notes": "Album-First Turbo-Treffer (volle Album-Trackliste verifiziert)",
+                }
+            )
+            cache_hit = True
+            album_prematched = True
+
     # 5a-1. AcoustID Chromaprint Audio-Fingerprint (echte Wellenform-Erkennung via fpcalc)
-    if ACOUSTID_API_KEY and (use_audio_id or not acoustid_id or force_refresh):
+    if not album_prematched and ACOUSTID_API_KEY and (use_audio_id or not acoustid_id or force_refresh):
         fp_cache_key = hashlib.sha1(
             f"{track['sourceRelativePath']}|{track.get('sizeBytes', 0)}".encode("utf-8")
         ).hexdigest()
@@ -2502,13 +2894,13 @@ async def lookup_track_metadata(
 
     # 5a-2. ShazamIO vor der Textsuche NUR bei expliziter Audio-ID-Anforderung oder unbekanntem Kuenstler!
     # Fuer normal getaggte Tracks laufen erst MusicBrainz -> Discogs -> Deezer -> iTunes (kein Shazam-Rate-Limit).
-    if use_audio_id or _is_unknown_artist(artist):
+    if not album_prematched and (use_audio_id or _is_unknown_artist(artist)):
         await _run_shazam_step()
 
     # 5b. MusicBrainz Lookup:
     # (1) Direkter MBID-Lookup, wenn AcoustID eine exakte Recording-ID geliefert hat
     direct_mb_rec: Optional[Dict[str, Any]] = None
-    if mb_recording_id and audio_id_verified:
+    if not album_prematched and mb_recording_id and audio_id_verified:
         direct_mb_rec = await _fetch_mb_recording_by_id(str(mb_recording_id))
 
     if direct_mb_rec and direct_mb_rec.get("id"):
@@ -2562,7 +2954,7 @@ async def lookup_track_metadata(
                     "notes": "MusicBrainz Direkt-Abruf ueber Audio-ID (MBID)",
                 }
             )
-    else:
+    elif not album_prematched:
         # (2) Mehrstufige, Lucene-sichere & streng verifizierte MusicBrainz-Suche
         # (ISRC -> Escaped Strict -> Cleaned Artist+Title -> Unquoted Keyword Fallback)
         search_artist = verified_artist if audio_id_verified else artist
@@ -2931,7 +3323,7 @@ async def lookup_track_metadata(
                     active_source = "discogs"
                 confidence = max(confidence, d_score)
 
-    # 5c-2. Deezer Public API Fallback (mit echtem bereinigtem Fallback wenn Strict keinen Treffer >= threshold fand!)
+    # 5c-2 + 5c-3. Deezer & Apple Music / iTunes Public API Fallbacks PARALLEL ausfuehren
     if (
         (matched_release is None or confidence < threshold)
         and fallback_title
@@ -2990,12 +3382,11 @@ async def lookup_track_metadata(
                     best_local = (dz_score, dz_rel, dz_artist, dz_title, dz_album, dz_cov)
             return best_local
 
-        best_dz: Optional[Tuple[float, Dict[str, Any], str, str, str, str]] = None
-        cached_dz = None if force_refresh else cache_get("deezer", fb_cache_key)
-        if cached_dz is not None:
-            cache_hit = True
-            best_dz = _eval_deezer_items(cached_dz.get("data") or [], best_dz)
-        else:
+        async def _fetch_deezer_step() -> Tuple[Optional[Tuple[float, Dict[str, Any], str, str, str, str]], bool]:
+            best_dz_local: Optional[Tuple[float, Dict[str, Any], str, str, str, str]] = None
+            cached_dz = None if force_refresh else cache_get("deezer", fb_cache_key)
+            if cached_dz is not None:
+                return _eval_deezer_items(cached_dz.get("data") or [], best_dz_local), True
             collected_dz: List[Dict[str, Any]] = []
             had_dz_resp = False
             await deezer_limiter.acquire()
@@ -3008,9 +3399,9 @@ async def lookup_track_metadata(
                 had_dz_resp = True
                 items_1 = dz_1.get("data") or []
                 collected_dz.extend(items_1)
-                best_dz = _eval_deezer_items(items_1, best_dz)
+                best_dz_local = _eval_deezer_items(items_1, best_dz_local)
 
-            if best_dz is None or best_dz[0] < threshold:
+            if dz_1 is not None and (best_dz_local is None or best_dz_local[0] < threshold):
                 clean_a = _clean_query_artist(fallback_artist)
                 clean_t = _clean_query_title(fallback_title)
                 if clean_a and clean_t:
@@ -3023,9 +3414,118 @@ async def lookup_track_metadata(
                         had_dz_resp = True
                         items_2 = dz_2.get("data") or []
                         collected_dz.extend(items_2)
-                        best_dz = _eval_deezer_items(items_2, best_dz)
+                        best_dz_local = _eval_deezer_items(items_2, best_dz_local)
             if had_dz_resp:
                 cache_put("deezer", fb_cache_key, {"data": collected_dz[:16]})
+            return best_dz_local, False
+
+        async def _fetch_itunes_step() -> Tuple[Optional[Tuple[float, Dict[str, Any], str, str, str, str, str, str, int]], bool]:
+            cached_it = None if force_refresh else cache_get("itunes", fb_cache_key)
+            it_data = cached_it
+            it_hit = it_data is not None
+            if it_data is None:
+                clean_a = _clean_query_artist(fallback_artist) or fallback_artist
+                clean_t = _clean_query_title(fallback_title) or fallback_title
+                term = re.sub(r"\s{2,}", " ", f"{clean_a} {clean_t}").strip()
+                if term:
+                    await itunes_limiter.acquire()
+                    it_url = f"https://itunes.apple.com/search?term={quote(term)}&entity=song&limit=8"
+                    it_data = await asyncio.to_thread(
+                        _http_get_json, it_url, {"User-Agent": MB_USER_AGENT}
+                    )
+                    if it_data is not None:
+                        cache_put("itunes", fb_cache_key, it_data)
+
+            best_it_local: Optional[Tuple[float, Dict[str, Any], str, str, str, str, str, str, int]] = None
+            if it_data and it_data.get("results"):
+                for it_item in (it_data.get("results") or [])[:8]:
+                    if not isinstance(it_item, dict):
+                        continue
+                    it_artist = str(it_item.get("artistName") or "").strip()
+                    it_title = str(it_item.get("trackName") or "").strip()
+                    it_album = str(it_item.get("collectionName") or fallback_album or "").strip()
+                    it_dur = int(round(float(it_item.get("trackTimeMillis") or 0) / 1000.0))
+                    it_score = _score_text_candidate(
+                        fallback_artist,
+                        fallback_title,
+                        duration_sec_track,
+                        it_artist,
+                        it_title,
+                        it_dur,
+                        0.92,
+                        cand_album=it_album,
+                        orig_album=fallback_album,
+                        orig_context=active_orig_context,
+                    )
+                    if it_score < 0.72:
+                        continue
+                    it_year = str(it_item.get("releaseDate") or "")[:4]
+                    it_genre = str(it_item.get("primaryGenreName") or "").strip()
+                    it_pos = int(it_item.get("trackNumber") or track_pos or 1)
+                    it_count = int(it_item.get("trackCount") or 1)
+                    raw_art = str(it_item.get("artworkUrl100") or it_item.get("artworkUrl60") or "").strip()
+                    it_cov = re.sub(r"/\d+x\d+bb\.", "/1200x1200bb.", raw_art) if raw_art else ""
+                    it_rel = {
+                        "releaseId": f"itunes-{it_item.get('collectionId') or it_item.get('trackId') or '0'}",
+                        "title": it_album,
+                        "albumArtist": it_artist,
+                        "year": it_year or verified_year,
+                        "country": str(it_item.get("country") or "XW"),
+                        "format": "Digital Media (Apple Music / iTunes)",
+                        "trackCount": max(1, it_count),
+                        "isCompilation": it_artist.lower() in ("various artists", "various"),
+                        "isRemixAlbum": (
+                            "remix" in it_album.lower()
+                            or bool(_detect_speed_reverb_variants(it_album))
+                        ),
+                        "matchScore": it_score,
+                        "tracklist": [
+                            {
+                                "position": max(1, it_pos),
+                                "title": it_title,
+                                "durationSec": it_dur or duration_sec_track,
+                            }
+                        ],
+                    }
+                    if best_it_local is None or it_score > best_it_local[0]:
+                        best_it_local = (it_score, it_rel, it_artist, it_title, it_album, it_year, it_genre, it_cov, it_pos)
+            return best_it_local, it_hit
+
+        (best_dz, dz_hit), (best_it, it_hit) = await asyncio.gather(
+            _fetch_deezer_step(), _fetch_itunes_step()
+        )
+        if dz_hit or it_hit:
+            cache_hit = True
+
+        # iTunes zuerst anwenden wenn es gleich gut oder besser ist (liefert zusaetzlich Jahr, Genre & Tracknummer)
+        if best_it is not None:
+            it_score, it_rel, it_artist, it_title, it_album, it_year, it_genre, it_cov, it_pos = best_it
+            if it_cov and not fallback_cover_url:
+                fallback_cover_url = it_cov
+                fallback_cover_source = "Apple Music / iTunes"
+            if it_genre and not verified_genre:
+                verified_genre = it_genre
+            if it_year and not verified_year:
+                verified_year = it_year
+            available_releases.append(it_rel)
+            candidates.append(
+                {
+                    "provider": "itunes",
+                    "artist": it_artist,
+                    "albumArtist": it_artist,
+                    "title": it_title,
+                    "album": it_album,
+                    "year": it_year or verified_year,
+                    "genre": it_genre,
+                    "trackNumber": str(it_pos).zfill(2) if it_pos > 0 else "",
+                    "confidence": it_score,
+                    "notes": "Verifizierter Apple Music / iTunes Katalog-Treffer",
+                }
+            )
+            if (matched_release is None or it_score > confidence) and it_score >= threshold:
+                matched_release = it_rel
+                active_source = "itunes"
+            confidence = max(confidence, it_score)
 
         if best_dz is not None:
             dz_score, dz_rel, dz_artist, dz_title, dz_album, dz_cov = best_dz
@@ -3045,117 +3545,10 @@ async def lookup_track_metadata(
                     "notes": "Verifizierter Deezer Katalog-Treffer",
                 }
             )
-            if matched_release is None and dz_score >= threshold:
+            if (matched_release is None or dz_score > confidence) and dz_score >= threshold:
                 matched_release = dz_rel
                 active_source = "deezer"
             confidence = max(confidence, dz_score)
-
-    # 5c-3. iTunes / Apple Music Public API Fallback (kostenlos, ohne Key, hohe Trefferquote bei Rock/Metal/Pop + 1200px Cover!)
-    if (
-        (matched_release is None or confidence < threshold)
-        and fallback_title
-        and fallback_title != "Unbekannt"
-        and not _is_unknown_artist(fallback_artist)
-    ):
-        cached_it = None if force_refresh else cache_get("itunes", fb_cache_key)
-        it_data = cached_it
-        if it_data is not None:
-            cache_hit = True
-        else:
-            clean_a = _clean_query_artist(fallback_artist) or fallback_artist
-            clean_t = _clean_query_title(fallback_title) or fallback_title
-            term = re.sub(r"\s{2,}", " ", f"{clean_a} {clean_t}").strip()
-            if term:
-                await itunes_limiter.acquire()
-                it_url = f"https://itunes.apple.com/search?term={quote(term)}&entity=song&limit=8"
-                it_data = await asyncio.to_thread(
-                    _http_get_json, it_url, {"User-Agent": MB_USER_AGENT}
-                )
-                if it_data is not None:
-                    cache_put("itunes", fb_cache_key, it_data)
-
-        if it_data and it_data.get("results"):
-            best_it: Optional[Tuple[float, Dict[str, Any], str, str, str, str, str, str, int]] = None
-            for it_item in (it_data.get("results") or [])[:8]:
-                if not isinstance(it_item, dict):
-                    continue
-                it_artist = str(it_item.get("artistName") or "").strip()
-                it_title = str(it_item.get("trackName") or "").strip()
-                it_album = str(it_item.get("collectionName") or fallback_album or "").strip()
-                it_dur = int(round(float(it_item.get("trackTimeMillis") or 0) / 1000.0))
-                it_score = _score_text_candidate(
-                    fallback_artist,
-                    fallback_title,
-                    duration_sec_track,
-                    it_artist,
-                    it_title,
-                    it_dur,
-                    0.92,
-                    cand_album=it_album,
-                    orig_album=fallback_album,
-                    orig_context=active_orig_context,
-                )
-                if it_score < 0.72:
-                    continue
-                it_year = str(it_item.get("releaseDate") or "")[:4]
-                it_genre = str(it_item.get("primaryGenreName") or "").strip()
-                it_pos = int(it_item.get("trackNumber") or track_pos or 1)
-                it_count = int(it_item.get("trackCount") or 1)
-                raw_art = str(it_item.get("artworkUrl100") or it_item.get("artworkUrl60") or "").strip()
-                it_cov = re.sub(r"/\d+x\d+bb\.", "/1200x1200bb.", raw_art) if raw_art else ""
-                it_rel = {
-                    "releaseId": f"itunes-{it_item.get('collectionId') or it_item.get('trackId') or '0'}",
-                    "title": it_album,
-                    "albumArtist": it_artist,
-                    "year": it_year or verified_year,
-                    "country": str(it_item.get("country") or "XW"),
-                    "format": "Digital Media (Apple Music / iTunes)",
-                    "trackCount": max(1, it_count),
-                    "isCompilation": it_artist.lower() in ("various artists", "various"),
-                    "isRemixAlbum": (
-                        "remix" in it_album.lower()
-                        or bool(_detect_speed_reverb_variants(it_album))
-                    ),
-                    "matchScore": it_score,
-                    "tracklist": [
-                        {
-                            "position": max(1, it_pos),
-                            "title": it_title,
-                            "durationSec": it_dur or duration_sec_track,
-                        }
-                    ],
-                }
-                if best_it is None or it_score > best_it[0]:
-                    best_it = (it_score, it_rel, it_artist, it_title, it_album, it_year, it_genre, it_cov, it_pos)
-
-            if best_it is not None:
-                it_score, it_rel, it_artist, it_title, it_album, it_year, it_genre, it_cov, it_pos = best_it
-                if it_cov and not fallback_cover_url:
-                    fallback_cover_url = it_cov
-                    fallback_cover_source = "Apple Music / iTunes"
-                if it_genre and not verified_genre:
-                    verified_genre = it_genre
-                if it_year and not verified_year:
-                    verified_year = it_year
-                available_releases.append(it_rel)
-                candidates.append(
-                    {
-                        "provider": "itunes",
-                        "artist": it_artist,
-                        "albumArtist": it_artist,
-                        "title": it_title,
-                        "album": it_album,
-                        "year": it_year or verified_year,
-                        "genre": it_genre,
-                        "trackNumber": str(it_pos).zfill(2) if it_pos > 0 else "",
-                        "confidence": it_score,
-                        "notes": "Verifizierter Apple Music / iTunes Katalog-Treffer",
-                    }
-                )
-                if matched_release is None and it_score >= threshold:
-                    matched_release = it_rel
-                    active_source = "itunes"
-                confidence = max(confidence, it_score)
 
     # 5c-4. ShazamIO echter spaeter Fallback (nur wenn MusicBrainz + Discogs + Deezer + iTunes keinen Treffer fanden!)
     if (matched_release is None or confidence < threshold) and not shazam_attempted:
@@ -4176,6 +4569,9 @@ async def _run_analyze_job(
             f"[Lydra] Modus 1 (Read-Only Analyse) gestartet fuer {total_tracks} Tracks (ab #{start_index}, {ANALYZE_CONCURRENCY} parallele Worker).",
             flush=True,
         )
+        queue_state.currentTrackLabel = "Album-First Turbo: Loese Album-Ordner auf …"
+        album_bundles = await _pre_resolve_album_folders(tracks, pending_indices, force_refresh=False)
+        save_interval = 50 if len(pending_indices) > 500 else 25
         eta_tracker = _EtaTracker(alpha=0.20)
         eta_tracker.mark_step_start()
         state_save_lock = asyncio.Lock()
@@ -4187,7 +4583,12 @@ async def _run_analyze_job(
             nonlocal done_count, contiguous_checkpoint
             track = tracks[idx]
             queue_state.currentTrackLabel = f"{track.get('artist', '')} — {track.get('title', '')}"
-            updated_track, hit, err_msg = await lookup_track_metadata(track, cfg)
+            bundle = album_bundles.get(idx)
+            updated_track, hit, err_msg = await (
+                lookup_track_metadata(track, cfg, album_bundle=bundle)
+                if bundle is not None
+                else lookup_track_metadata(track, cfg)
+            )
             tracks[idx] = updated_track
             done_flags[idx] = True
             while contiguous_checkpoint < total_tracks and done_flags.pop(contiguous_checkpoint, False):
@@ -4213,7 +4614,7 @@ async def _run_analyze_job(
                     queue_state.errors = queue_state.errors[-25:]
             if done_count % 5 == 0 or done_count == len(pending_indices):
                 await asyncio.to_thread(save_checkpoint, "analyze", contiguous_checkpoint, total_tracks)
-            if done_count % 25 == 0 or done_count == len(pending_indices):
+            if done_count % save_interval == 0 or done_count == len(pending_indices):
                 async with state_save_lock:
                     state["tracks"] = tracks
                     snapshot = {**state, "tracks": list(tracks)}
@@ -4826,6 +5227,7 @@ class ModeRescanReviewRequest(BaseModel):
     trackIds: Optional[List[str]] = None
     useAudioId: bool = False
     rereadTagsFromDisk: bool = True
+    autoApply: bool = False
 
 
 class BatchAssignTracksRequest(BaseModel):
@@ -5228,6 +5630,159 @@ def _collect_ready_inbox_files(
     return ready_audio, companions, settling_count
 
 
+_NON_ALBUM_ROOT_DIRS_LOWER = {
+    "",
+    ".",
+    NEW_MUSIC_DIR_NAME.lower(),
+    "_review",
+    "_review/lossless",
+    "_review/lossy",
+    "_duplikate",
+    "dj-remixes",
+}
+
+
+def _apply_album_context_sibling_rescue_py(
+    tracks: List[Dict[str, Any]],
+    cfg: Dict[str, Any],
+    indices: Optional[List[int]] = None,
+) -> int:
+    """Einheitliche Album-Kontext-Rettung fuer Python-Pipelines (New Musik & Review-Auto-Apply).
+    Wenn >= 50 % (mind. 2) Tracks im selben Album-Unterordner sicher dasselbe Release treffen,
+    werden kompatible Studio-Geschwister (strikt Slowed/Reverb- & Remix-isoliert) mitgerettet."""
+    threshold = float(cfg.get("confidenceThreshold", CONFIDENCE_THRESHOLD))
+    target_indices = list(indices) if indices is not None else list(range(len(tracks)))
+
+    by_dir: Dict[str, List[int]] = {}
+    for idx in target_indices:
+        if idx < 0 or idx >= len(tracks):
+            continue
+        t = tracks[idx]
+        if not isinstance(t, dict):
+            continue
+        sdir = str(t.get("sourceDir") or "").strip().strip("/")
+        if sdir.lower() in _NON_ALBUM_ROOT_DIRS_LOWER:
+            continue
+        by_dir.setdefault(sdir.lower(), []).append(idx)
+
+    rescued_total = 0
+    for _dir_key, idxs in by_dir.items():
+        if len(idxs) < 2:
+            continue
+        rel_counts: Dict[str, int] = {}
+        rel_samples: Dict[str, Dict[str, Any]] = {}
+        for i in idxs:
+            t = tracks[i]
+            rel = t.get("matchedRelease")
+            if isinstance(rel, dict) and float(t.get("acoustidConfidence") or 0.0) >= threshold:
+                rkey = str(rel.get("releaseId") or _norm_cmp(str(rel.get("title") or "")))
+                if not rkey:
+                    continue
+                rel_counts[rkey] = rel_counts.get(rkey, 0) + 1
+                if rkey not in rel_samples:
+                    rel_samples[rkey] = rel
+        if not rel_counts:
+            continue
+
+        dom_key, dom_count = max(rel_counts.items(), key=lambda kv: kv[1])
+        if dom_count < 2 or (dom_count / len(idxs)) < 0.5:
+            continue
+
+        dom_rel = rel_samples[dom_key]
+        dom_cover = next(
+            (
+                tracks[i].get("cover")
+                for i in idxs
+                if isinstance(tracks[i].get("cover"), dict)
+                and tracks[i]["cover"].get("imageUrl")
+            ),
+            None,
+        )
+        dom_title = str(dom_rel.get("title") or "").strip()
+        dom_artist = str(dom_rel.get("albumArtist") or "").strip()
+        dom_year = str(dom_rel.get("year") or "").strip()[:4]
+        dom_variants = _detect_speed_reverb_variants(f"{dom_title} {dom_artist}")
+        norm_dom_artist = _norm_cmp(dom_artist)
+        norm_dom_album = _norm_cmp(dom_title)
+        is_comp = bool(dom_rel.get("isCompilation")) or norm_dom_artist == "various artists"
+
+        for i in idxs:
+            t = tracks[i]
+            if isinstance(t.get("matchedRelease"), dict) and float(t.get("acoustidConfidence") or 0.0) >= threshold:
+                continue
+            orig_tags = t.get("originalTags") or {}
+            track_blob = " ".join(
+                str(x or "")
+                for x in (
+                    t.get("artist"),
+                    t.get("title"),
+                    t.get("album"),
+                    orig_tags.get("artist"),
+                    orig_tags.get("title"),
+                    orig_tags.get("album"),
+                    t.get("fileName"),
+                    t.get("sourceDir"),
+                )
+            )
+            if _detect_speed_reverb_variants(track_blob) != dom_variants:
+                continue
+            if _REMIX_KEYWORD_PY_RE.search(str(t.get("title") or orig_tags.get("title") or "")):
+                continue
+
+            norm_t_artist = _norm_cmp(
+                str(t.get("albumArtist") or t.get("artist") or orig_tags.get("artist") or "")
+            )
+            norm_t_album = _norm_cmp(str(t.get("album") or orig_tags.get("album") or ""))
+            artist_ok = (
+                is_comp
+                or not norm_dom_artist
+                or not norm_t_artist
+                or norm_t_artist == norm_dom_artist
+                or norm_t_artist in norm_dom_artist
+                or norm_dom_artist in norm_t_artist
+            )
+            album_ok = (
+                not norm_dom_album
+                or not norm_t_album
+                or norm_t_album == norm_dom_album
+                or norm_t_album in norm_dom_album
+                or norm_dom_album in norm_t_album
+            )
+            if not (artist_ok and album_ok):
+                continue
+
+            rescued_conf = max(
+                float(t.get("acoustidConfidence") or 0.0),
+                min(0.92, round(threshold + 0.01, 2)),
+            )
+            t["acoustidConfidence"] = rescued_conf
+            t["matchedRelease"] = dict(dom_rel)
+            if dom_title:
+                t["album"] = dom_title
+            if dom_artist:
+                t["albumArtist"] = dom_artist
+            if dom_year:
+                t["year"] = dom_year
+            if is_comp:
+                t["compilationFlag"] = True
+            t["lookupError"] = None
+            t["detachReason"] = None
+            if dom_cover and not (isinstance(t.get("cover"), dict) and t["cover"].get("imageUrl")):
+                t["cover"] = dict(dom_cover)
+            norm_t_title = _norm_cmp(str(t.get("title") or ""))
+            if norm_t_title and not t.get("trackNumber"):
+                for item in dom_rel.get("tracklist") or []:
+                    if isinstance(item, dict) and _norm_cmp(str(item.get("title") or "")) == norm_t_title:
+                        pos = int(item.get("position") or 0)
+                        if pos > 0:
+                            t["trackNumber"] = str(pos).zfill(2)
+                            t["matchedReleaseTrackPos"] = pos
+                        break
+            rescued_total += 1
+
+    return rescued_total
+
+
 async def process_new_music_inbox(
     force_settle: bool = False,
     req_cfg: Optional[Dict[str, Any]] = None,
@@ -5277,8 +5832,8 @@ async def process_new_music_inbox(
                 if isinstance(t, dict) and t.get("sourceRelativePath")
             }
 
-            # Schritt 1: Inspect + Live-Lookup fuer jede neue Datei
-            prepared: List[Tuple[Path, str, str, Dict[str, Any]]] = []
+            # Schritt 1: Inspect + Album-First Pre-Resolver + paralleler Live-Lookup + Sibling-Rettung
+            raw_entries: List[Tuple[Path, str, str, Dict[str, Any]]] = []
             for full_path, rel_from_music, rel_under_inbox, stat in ready_audio:
                 probed, meta = await asyncio.to_thread(inspect_audio_fast, full_path)
                 if probed.get("kind") != "audio":
@@ -5288,13 +5843,39 @@ async def process_new_music_inbox(
                 track = _build_track_from_audio_file(
                     full_path, rel_from_music, source_dir, full_path.name, stat, probed, meta
                 )
-                updated_track, _hit, _err = await lookup_track_metadata(track, cfg)
-                _apply_verified_candidate_to_track(updated_track, cfg)
-                prepared.append((full_path, rel_from_music, rel_under_inbox, updated_track))
+                raw_entries.append((full_path, rel_from_music, rel_under_inbox, track))
 
-            if not prepared:
+            if not raw_entries:
                 inbox_runtime_state["pendingCount"] = settling_count
                 return {"processed": 0, "settling": settling_count, "inbox": _build_inbox_status_payload()}
+
+            inbox_tracks: List[Dict[str, Any]] = [e[3] for e in raw_entries]
+            inbox_indices = list(range(len(inbox_tracks)))
+            album_bundles = await _pre_resolve_album_folders(inbox_tracks, inbox_indices, force_refresh=False)
+
+            async def _lookup_inbox_one(_pos: int, idx: int) -> None:
+                bundle = album_bundles.get(idx)
+                updated_track, _hit, _err = await (
+                    lookup_track_metadata(inbox_tracks[idx], cfg, album_bundle=bundle)
+                    if bundle is not None
+                    else lookup_track_metadata(inbox_tracks[idx], cfg)
+                )
+                inbox_tracks[idx] = updated_track
+
+            await _run_parallel_workers(inbox_indices, _lookup_inbox_one, concurrency=ANALYZE_CONCURRENCY)
+
+            sibling_rescued = _apply_album_context_sibling_rescue_py(inbox_tracks, cfg, indices=inbox_indices)
+            if sibling_rescued > 0:
+                print(
+                    f"[Lydra] New Musik Album-Kontext-Rettung: {sibling_rescued} Geschwister-Track(s) gerettet.",
+                    flush=True,
+                )
+
+            prepared: List[Tuple[Path, str, str, Dict[str, Any]]] = []
+            for idx, (full_path, rel_from_music, rel_under_inbox, _orig) in enumerate(raw_entries):
+                trk = inbox_tracks[idx]
+                _apply_verified_candidate_to_track(trk, cfg)
+                prepared.append((full_path, rel_from_music, rel_under_inbox, trk))
 
             # Schritt 2: Album-Qualitaet fuer Unterordner innerhalb von New Musik konsistent bestimmen
             by_inbox_subdir: Dict[str, List[str]] = {}
@@ -5569,7 +6150,7 @@ async def api_health() -> Dict[str, Any]:
     journal = load_journal()
     return {
         "status": "ok",
-        "version": "1.4.1",
+        "version": "1.5.0",
         "music_dir": str(MUSIC_DIR),
         "music_dir_exists": _path_exists_safe(MUSIC_DIR),
         "essentia_available": ESSENTIA_AVAILABLE,
@@ -6058,8 +6639,10 @@ async def _run_rescan_review_job(
     use_audio_id: bool = False,
     reread_tags: bool = True,
     req_cfg: Optional[Dict[str, Any]] = None,
+    auto_apply: bool = False,
 ) -> None:
-    """Scannt blitzschnell NUR die Tracks in _Review / ohne sicheren Treffer neu (ohne Voll-Scan)."""
+    """Scannt blitzschnell NUR die Tracks in _Review / ohne sicheren Treffer neu (ohne Voll-Scan).
+    Mit auto_apply=True (nur bei bestaetigtem Backup!) werden neu erkannte Tracks direkt getaggt & einsortiert."""
     global queue_state
     _mark_queue_resumed()
     cfg = {**build_server_config(), **(req_cfg or {})}
@@ -6114,9 +6697,21 @@ async def _run_rescan_review_job(
             return
 
         print(
-            f"[Lydra] Schneller Review-Rescan gestartet ({total_targets} Review-Tracks, {ANALYZE_CONCURRENCY} parallele Worker, Audio-ID={use_audio_id}, Gesamte Bibliothek={len(tracks)} uebersprungen).",
+            f"[Lydra] Schneller Review-Rescan gestartet ({total_targets} Review-Tracks, {ANALYZE_CONCURRENCY} parallele Worker, Audio-ID={use_audio_id}, Auto-Apply={auto_apply}, Gesamte Bibliothek={len(tracks)} uebersprungen).",
             flush=True,
         )
+
+        # Vor dem Album-First Pre-Resolver ggf. frische Tags von der Platte lesen
+        if reread_tags:
+            queue_state.currentTrackLabel = "Lese aktuelle Tags aus _Review/ …"
+            for track_idx in target_indices:
+                tracks[track_idx] = await asyncio.to_thread(_refresh_track_tags_from_disk, tracks[track_idx])
+
+        album_bundles: Dict[int, Dict[str, Any]] = {}
+        if not use_audio_id:
+            queue_state.currentTrackLabel = "Album-First Turbo: Loese Review-Album-Ordner auf …"
+            album_bundles = await _pre_resolve_album_folders(tracks, target_indices, force_refresh=True)
+
         eta_tracker = _EtaTracker(alpha=0.22)
         eta_tracker.mark_step_start()
         state_save_lock = asyncio.Lock()
@@ -6126,13 +6721,25 @@ async def _run_rescan_review_job(
         async def _process_review(_pos: int, track_idx: int) -> None:
             nonlocal done_count, rescued_count
             track = tracks[track_idx]
-            if reread_tags:
-                track = await asyncio.to_thread(_refresh_track_tags_from_disk, track)
             queue_state.currentTrackLabel = (
                 f"Review-Scan: {track.get('artist', '')} — {track.get('title', track.get('fileName', ''))}"
             )
-            updated_track, hit, err_msg = await lookup_track_metadata(
-                track, cfg, force_refresh=True, use_audio_id=use_audio_id
+            bundle = album_bundles.get(track_idx)
+            updated_track, hit, err_msg = await (
+                lookup_track_metadata(
+                    track,
+                    cfg,
+                    force_refresh=True,
+                    use_audio_id=use_audio_id,
+                    album_bundle=bundle,
+                )
+                if bundle is not None
+                else lookup_track_metadata(
+                    track,
+                    cfg,
+                    force_refresh=True,
+                    use_audio_id=use_audio_id,
+                )
             )
             tracks[track_idx] = updated_track
             if (
@@ -6169,6 +6776,129 @@ async def _run_rescan_review_job(
 
         await _run_parallel_workers(target_indices, _process_review, concurrency=ANALYZE_CONCURRENCY)
 
+        sibling_rescued = _apply_album_context_sibling_rescue_py(tracks, cfg, indices=target_indices)
+        if sibling_rescued > 0:
+            rescued_count += sibling_rescued
+            print(
+                f"[Lydra] Review-Scan Album-Kontext-Rettung: {sibling_rescued} Geschwister-Track(s) zusaetzlich gerettet.",
+                flush=True,
+            )
+
+        auto_moved_count = 0
+        if auto_apply:
+            journal = await asyncio.to_thread(load_journal)
+            if not journal.get("backupConfirmedAt"):
+                print(
+                    "[Lydra] Review-Auto-Apply uebersprungen: Backup noch nicht bestaetigt (Read-Only-Schutz aktiv).",
+                    flush=True,
+                )
+            else:
+                used_rel_lower: Set[str] = {
+                    str(t.get("sourceRelativePath") or "").lower()
+                    for t in tracks
+                    if isinstance(t, dict) and t.get("sourceRelativePath")
+                }
+                by_review_dir: Dict[str, List[str]] = {}
+                for idx in target_indices:
+                    trk = tracks[idx]
+                    sdir = str(trk.get("sourceDir") or "").strip().strip("/")
+                    q = _classify_quality_py(str(trk.get("codec") or ""), int(trk.get("bitrateKbps") or 0), cfg)
+                    if sdir and sdir.lower() not in _NON_ALBUM_ROOT_DIRS_LOWER:
+                        by_review_dir.setdefault(sdir.lower(), []).append(q)
+
+                dir_quality: Dict[str, Tuple[str, bool]] = {}
+                for dkey, qs in by_review_dir.items():
+                    has_ll = "lossless" in qs
+                    has_lh = "lossy_high" in qs
+                    has_lo = "lossy_low" in qs
+                    is_mixed = has_ll and (has_lh or has_lo)
+                    if is_mixed and cfg.get("mixedAlbumStrategy") == "manual_review":
+                        dir_quality[dkey] = ("lossy_high", True)
+                    elif has_lo:
+                        dir_quality[dkey] = ("lossy_low", False)
+                    elif has_lh:
+                        dir_quality[dkey] = ("lossy_high", False)
+                    else:
+                        dir_quality[dkey] = ("lossless", False)
+
+                tag_items: List[Dict[str, Any]] = []
+                move_items: List[Dict[str, Any]] = []
+                planned_meta_by_tid: Dict[str, Tuple[int, str, str]] = {}
+
+                for idx in target_indices:
+                    trk = tracks[idx]
+                    src_rel = str(trk.get("sourceRelativePath") or "")
+                    if not src_rel:
+                        continue
+                    try:
+                        src_p = safe_resolve_under_music(src_rel)
+                    except HTTPException:
+                        continue
+                    if not src_p.exists():
+                        continue
+
+                    _apply_verified_candidate_to_track(trk, cfg)
+                    sdir_key = str(trk.get("sourceDir") or "").strip().strip("/").lower()
+                    if sdir_key in dir_quality:
+                        alb_q, mixed_review = dir_quality[sdir_key]
+                    else:
+                        alb_q = _classify_quality_py(str(trk.get("codec") or ""), int(trk.get("bitrateKbps") or 0), cfg)
+                        mixed_review = False
+
+                    cls, target_rel, reason = _plan_inbox_track_destination(
+                        trk,
+                        src_rel,
+                        alb_q,
+                        mixed_review,
+                        tracks,
+                        used_rel_lower,
+                        cfg,
+                    )
+                    if (
+                        cls in ("album_track", "dj_remix", "duplicate")
+                        and target_rel != src_rel
+                        and not target_rel.lower().startswith("_review/")
+                    ):
+                        tid = str(trk.get("id") or f"rev-{idx}")
+                        if cls in ("album_track", "dj_remix"):
+                            tag_items.append({**trk, "isDjRemix": cls == "dj_remix"})
+                        move_items.append({"trackId": tid, "fromPath": src_rel, "toPath": target_rel})
+                        planned_meta_by_tid[tid] = (idx, cls, reason)
+
+                now_iso = datetime.now(timezone.utc).isoformat()
+                tagged_ids: Set[str] = set()
+                if tag_items:
+                    queue_state.currentTrackLabel = f"Review-Auto-Apply: Tagge {len(tag_items)} gerettete Tracks …"
+                    _tagged_cnt, _tag_skip, tagged_ids = await asyncio.to_thread(
+                        _execute_tag_entries, tag_items, cfg, "rerun"
+                    )
+                if move_items:
+                    queue_state.currentTrackLabel = f"Review-Auto-Apply: Sortiere {len(move_items)} Tracks aus _Review ein …"
+                    auto_moved_count, _removed_dirs, actual_moves = await asyncio.to_thread(
+                        _execute_move_entries, move_items, [], cfg, "rerun"
+                    )
+                    for tid, (idx, cls, reason) in planned_meta_by_tid.items():
+                        trk = tracks[idx]
+                        if tid in tagged_ids:
+                            trk["taggedAt"] = now_iso
+                        if tid in actual_moves:
+                            new_rel = actual_moves[tid]
+                            trk["sourceRelativePath"] = new_rel
+                            trk["movedToPath"] = new_rel
+                            trk["fileName"] = Path(new_rel).name
+                            new_parent = Path(new_rel).parent.as_posix()
+                            trk["sourceDir"] = "" if new_parent == "." else new_parent
+                            trk["status"] = "moved"
+                            trk["pendingReRunTagAndMove"] = False
+                            if cls == "album_track":
+                                trk["detachReason"] = None
+                            elif cls == "dj_remix":
+                                trk["detachReason"] = reason
+                    print(
+                        f"[Lydra] Review-Auto-Apply abgeschlossen: {len(tagged_ids)} getaggt, {auto_moved_count} aus _Review einsortiert.",
+                        flush=True,
+                    )
+
         state["tracks"] = tracks
         state["mode1Completed"] = True
         snapshot = {**state, "tracks": list(tracks)}
@@ -6177,7 +6907,7 @@ async def _run_rescan_review_job(
         queue_state.etaSeconds = 0
         queue_state.currentTrackLabel = ""
         print(
-            f"[Lydra] Schneller Review-Rescan abgeschlossen: {rescued_count}/{total_targets} Review-Tracks neu erkannt.",
+            f"[Lydra] Schneller Review-Rescan abgeschlossen: {rescued_count}/{total_targets} Review-Tracks neu erkannt (direkt einsortiert: {auto_moved_count}).",
             flush=True,
         )
     except Exception as exc:
@@ -6199,7 +6929,11 @@ async def api_mode_rescan_review(req: ModeRescanReviewRequest) -> Dict[str, Any]
     queue_state = QueueStatus(
         activeMode="rescan_review",
         status="running",
-        currentTrackLabel="Starte schnellen Review-Scan …",
+        currentTrackLabel=(
+            "Starte Review-Scan & Direkt-Einsortierung …"
+            if req.autoApply
+            else "Starte schnellen Review-Scan …"
+        ),
     )
     active_task = asyncio.create_task(
         _run_rescan_review_job(
@@ -6207,11 +6941,13 @@ async def api_mode_rescan_review(req: ModeRescanReviewRequest) -> Dict[str, Any]
             use_audio_id=req.useAudioId,
             reread_tags=req.rereadTagsFromDisk,
             req_cfg=req.config,
+            auto_apply=req.autoApply,
         )
     )
     return {
         "started": True,
         "mode": "rescan_review",
+        "autoApply": req.autoApply,
         "queue": asdict(queue_state),
     }
 

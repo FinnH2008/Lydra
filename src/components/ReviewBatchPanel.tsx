@@ -5,6 +5,7 @@ import {
   Disc3,
   RefreshCw,
   Sliders,
+  Sparkles,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { AudioTrack, ManualAssignment } from '../types/lydra';
@@ -61,8 +62,9 @@ export function groupReviewTracksByArtistAlbum(tracks: AudioTrack[]): ReviewTrac
 interface ReviewBatchPanelProps {
   reviewTracks: AudioTrack[];
   backendConnected: boolean;
+  backupConfirmed?: boolean;
   queueBusy: boolean;
-  onRescanReview: (options?: { trackIds?: string[]; useAudioId?: boolean }) => void;
+  onRescanReview: (options?: { trackIds?: string[]; useAudioId?: boolean; autoApply?: boolean }) => void;
   onBatchAssign: (trackIds: string[], assignment: ManualAssignment) => void;
   onFilterByQuery?: (query: string) => void;
 }
@@ -70,6 +72,7 @@ interface ReviewBatchPanelProps {
 export function ReviewBatchPanel({
   reviewTracks,
   backendConnected,
+  backupConfirmed = false,
   queueBusy,
   onRescanReview,
   onBatchAssign,
@@ -109,7 +112,7 @@ export function ReviewBatchPanel({
               </span>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Scannt ausschließlich offene Review-Dateien (MusicBrainz, Deezer, Apple Music &amp; Shazam-Fallback) — ohne die gesamte Bibliothek neu zu scannen.
+              Scannt ausschließlich offene Review-Dateien (Album-First, MusicBrainz, Deezer, Apple Music &amp; Shazam) — ohne die gesamte Bibliothek neu zu scannen.
             </p>
           </div>
         </button>
@@ -124,6 +127,19 @@ export function ReviewBatchPanel({
             <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${queueBusy ? 'animate-spin' : ''}`} />
             <span>Nur Review neu scannen ({reviewTracks.length})</span>
           </button>
+
+          {backendConnected && backupConfirmed && (
+            <button
+              type="button"
+              disabled={queueBusy}
+              onClick={() => onRescanReview({ useAudioId: false, autoApply: true })}
+              className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-400 text-slate-950 text-xs font-semibold hover:bg-emerald-300 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+              title="Scannt alle offenen Review-Tracks und taggt & sortiert neu erkannte Tracks sofort ein (mit Rollback-Journal)"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>Scannen &amp; einsortieren</span>
+            </button>
+          )}
 
           {backendConnected && (
             <button

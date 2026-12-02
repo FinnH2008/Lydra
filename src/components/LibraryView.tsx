@@ -96,7 +96,7 @@ interface LibraryViewProps {
   onRollbackJournal: () => void;
   onRetryFailedLookups: (options?: { trackIds?: string[]; includeUnmatched?: boolean }) => void;
   onRetagWithAudioId: (options: { scope: 'review' | 'all' | 'selected'; trackIds?: string[] }) => void;
-  onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean }) => void;
+  onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean; autoApply?: boolean }) => void;
   onBatchReviewAssign: (trackIds: string[], assignment: ManualAssignment) => void;
   onTriggerPendingReRun: () => void;
   onRescanBackend: () => void;
@@ -1178,6 +1178,7 @@ export function LibraryView({
             <ReviewBatchPanel
               reviewTracks={reviewTracks}
               backendConnected={backendConnected}
+              backupConfirmed={Boolean(journal.backupConfirmedAt)}
               queueBusy={queueBusy}
               onRescanReview={onRescanReviewOnly}
               onBatchAssign={onBatchReviewAssign}
