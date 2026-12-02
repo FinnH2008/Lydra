@@ -3056,8 +3056,20 @@ async def lookup_track_metadata(
                 else:
                     mb_network_failed = True
 
+            shazam_already_complete = bool(
+                audio_id_verified
+                and confidence >= threshold
+                and verified_album
+                and fallback_cover_url
+            )
+
             # Versuch B: Streng (Lucene-escaped Titel + Kuenstler + Album)
-            if not mb_network_failed and (best_mb is None or best_mb[0] < threshold) and search_title:
+            if (
+                not shazam_already_complete
+                and not mb_network_failed
+                and (best_mb is None or best_mb[0] < threshold)
+                and search_title
+            ):
                 esc_t = _escape_lucene_phrase(search_title)
                 if esc_t:
                     q_parts = [f'recording:"{esc_t}"']
@@ -3087,7 +3099,8 @@ async def lookup_track_metadata(
 
             # Versuch C: Bereinigter Fallback OHNE starres release:"..." (nur wenn Query sich von B unterscheidet!)
             if (
-                not mb_network_failed
+                not shazam_already_complete
+                and not mb_network_failed
                 and (best_mb is None or best_mb[0] < threshold)
                 and search_title
                 and not _is_unknown_artist(search_artist)
@@ -3114,7 +3127,8 @@ async def lookup_track_metadata(
 
             # Versuch D: Keyword-Fallback ohne Phrase-Anfuehrungszeichen (nur bei Sonderzeichen-Titeln wie '</c0de>')
             if (
-                not mb_network_failed
+                not shazam_already_complete
+                and not mb_network_failed
                 and (best_mb is None or best_mb[0] < threshold)
                 and search_title
                 and not _is_unknown_artist(search_artist)
@@ -6386,8 +6400,15 @@ async def _run_retag_audio_id_job(
             )
             return
 
-        tracks: List[Dict[str, Any]] = state.get("tracks") or []
+        tracks: List[Dict[str, Any]] = list(state.get("tracks") or [])
         explicit_set = set(track_ids) if track_ids else None
+
+        if scope == "review" and explicit_set is None:
+            new_review_tracks = await asyncio.to_thread(_discover_untracked_review_files, tracks)
+            if new_review_tracks:
+                tracks.extend(new_review_tracks)
+                state["tracks"] = tracks
+
         target_indices: List[int] = []
 
         for idx, t in enumerate(tracks):
@@ -6399,15 +6420,8 @@ async def _run_retag_audio_id_job(
             elif scope == "all":
                 target_indices.append(idx)
             else:
-                # scope == "review": alle Tracks in _Review/, ohne Release, mit niedriger Konfidenz oder Lookup-Fehler
-                rel_p = str(t.get("sourceRelativePath") or "")
-                conf = float(t.get("acoustidConfidence") or 0.0)
-                if (
-                    rel_p.startswith("_Review/")
-                    or not t.get("matchedRelease")
-                    or conf < threshold
-                    or bool(t.get("lookupError"))
-                ):
+                # scope == "review": alle offenen Review-Kandidaten (manuell bestaetigte ueberspringen)
+                if _is_review_candidate_track(t, threshold):
                     target_indices.append(idx)
 
         total_targets = len(target_indices)
@@ -6439,7 +6453,7 @@ async def _run_retag_audio_id_job(
 
         async def _process_retag(_pos: int, track_idx: int) -> None:
             nonlocal done_count
-            track = tracks[track_idx]
+            track = await asyncio.to_thread(_refresh_track_tags_from_disk, tracks[track_idx])
             queue_state.currentTrackLabel = f"Musik-ID: {track.get('artist', '')} — {track.get('title', track.get('fileName', ''))}"
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True, use_audio_id=use_audio_id
@@ -6468,6 +6482,7 @@ async def _run_retag_audio_id_job(
             if done_count % 10 == 0 or done_count == total_targets:
                 async with state_save_lock:
                     state["tracks"] = tracks
+                    state["mode1Completed"] = True
                     snapshot = {**state, "tracks": list(tracks)}
                     await asyncio.to_thread(save_persisted_state, snapshot)
                     print(
@@ -6477,7 +6492,15 @@ async def _run_retag_audio_id_job(
 
         await _run_parallel_workers(target_indices, _process_retag, concurrency=ANALYZE_CONCURRENCY)
 
+        sibling_rescued = _apply_album_context_sibling_rescue_py(tracks, cfg, indices=target_indices)
+        if sibling_rescued > 0:
+            print(
+                f"[Lydra] Audio-ID Album-Kontext-Rettung: {sibling_rescued} Geschwister-Track(s) zusaetzlich gerettet.",
+                flush=True,
+            )
+
         state["tracks"] = tracks
+        state["mode1Completed"] = True
         snapshot = {**state, "tracks": list(tracks)}
         await asyncio.to_thread(save_persisted_state, snapshot)
         queue_state.status = "completed"
