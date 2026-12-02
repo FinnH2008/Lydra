@@ -1493,6 +1493,125 @@ class LydraBackendTestCase(unittest.TestCase):
         self.assertEqual(by_title["Cyberhex (Slowed + Reverb)"]["classification"], "dj_remix")
         self.assertTrue(by_title["Cyberhex (Slowed + Reverb)"]["targetPath"].startswith("DJ-Remixes/"))
 
+    def test_album_bundler_endpoint_and_folder_inference(self) -> None:
+        """Ordnernamen-Fallback erkennt ungetaggte Alben und /api/albums/bundle respektiert Backup-Gate + verschiebt atomar."""
+        # 1) Ordnernamen-Fallback fuer ungetaggte Alben
+        self.assertEqual(
+            lydra_app._infer_album_from_dir("Lossless/Motionless in White/2022 - Scoring the End of the World", "Motionless in White"),
+            "Scoring the End of the World",
+        )
+        self.assertEqual(
+            lydra_app._infer_album_from_dir("Unsorted/Motionless in White - Disguise/CD1", "Motionless in White"),
+            "Disguise",
+        )
+        self.assertEqual(lydra_app._infer_album_from_dir("Downloads", "Motionless in White"), "")
+        self.assertEqual(lydra_app._infer_album_from_dir("Lossless/Daft Punk", "Daft Punk"), "")
+
+        # 2) /api/albums/bundle mit verstreuten Tracks (Standard-Ordner + Single-Ordner)
+        f1_rel = "Lossless/Motionless in White/Scoring/01 - Meltdown.flac"
+        f2_rel = "_Review/Lossless/Cyberhex.flac"
+        f1 = self.music_dir / f1_rel
+        f2 = self.music_dir / f2_rel
+        _make_minimal_flac(f1, title="Meltdown", artist="Motionless in White")
+        _make_minimal_flac(f2, title="Cyberhex", artist="Motionless in White")
+
+        initial_state = {
+            "tracks": [
+                {
+                    "id": "bnd-1",
+                    "fileName": "01 - Meltdown.flac",
+                    "sourceRelativePath": f1_rel,
+                    "sourceDir": "Lossless/Motionless in White/Scoring",
+                    "extension": ".flac",
+                    "codec": "flac",
+                    "bitrateKbps": 950,
+                    "bitDepth": 16,
+                    "sampleRateHz": 44100,
+                    "durationSec": 268,
+                    "artist": "Motionless in White",
+                    "albumArtist": "Motionless in White",
+                    "title": "Meltdown",
+                    "album": "Scoring the End of the World",
+                    "trackNumber": "01",
+                    "year": "2022",
+                    "acoustidConfidence": 0.95,
+                    "originalTags": {"artist": "Motionless in White", "title": "Meltdown"},
+                    "status": "analyzed",
+                },
+                {
+                    "id": "bnd-2",
+                    "fileName": "Cyberhex.flac",
+                    "sourceRelativePath": f2_rel,
+                    "sourceDir": "_Review/Lossless",
+                    "extension": ".flac",
+                    "codec": "flac",
+                    "bitrateKbps": 950,
+                    "bitDepth": 16,
+                    "sampleRateHz": 44100,
+                    "durationSec": 275,
+                    "artist": "Motionless in White",
+                    "albumArtist": "Motionless in White",
+                    "title": "Cyberhex",
+                    "album": "Cyberhex - Single",
+                    "trackNumber": "",
+                    "year": "2022",
+                    "acoustidConfidence": 0.55,
+                    "originalTags": {"artist": "Motionless in White", "title": "Cyberhex"},
+                    "status": "analyzed",
+                },
+            ],
+            "companions": [],
+            "leftovers": [],
+            "mode1Completed": True,
+            "mode2Completed": False,
+            "mode3Completed": False,
+        }
+        lydra_app.save_persisted_state(initial_state)
+
+        payload = {
+            "trackIds": ["bnd-1", "bnd-2"],
+            "albumTitle": "Scoring the End of the World",
+            "albumArtist": "Motionless in White",
+            "year": "2022",
+            "officialTrackCount": 2,
+            "trackNumbersByTrackId": {"bnd-1": "01", "bnd-2": "02"},
+            "applyNow": True,
+        }
+
+        with TestClient(lydra_app.app) as client:
+            # Ohne Backup-Bestaetigung: Plan wird gespeichert, KEINE Datei verschoben!
+            r1 = client.post("/api/albums/bundle", json=payload)
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.json()
+            self.assertFalse(d1["appliedOnDisk"])
+            self.assertTrue(d1["backupRequired"])
+            self.assertTrue(f1.exists())
+            self.assertTrue(f2.exists())
+
+            # Backup bestaetigen -> jetzt atomar taggen & in 1 Album-Ordner buendeln!
+            j = lydra_app.load_journal()
+            j["backupConfirmedAt"] = "2026-12-01T12:00:00Z"
+            lydra_app.save_journal(j)
+
+            r2 = client.post("/api/albums/bundle", json=payload)
+            self.assertEqual(r2.status_code, 200)
+            d2 = r2.json()
+            self.assertTrue(d2["appliedOnDisk"])
+            self.assertEqual(d2["updatedCount"], 2)
+            self.assertEqual(d2["movedCount"], 2)
+
+        dst1 = self.music_dir / "Lossless/Motionless in White/2022 - Scoring the End of the World/01 - Meltdown.flac"
+        dst2 = self.music_dir / "Lossless/Motionless in White/2022 - Scoring the End of the World/02 - Cyberhex.flac"
+        self.assertTrue(dst1.exists())
+        self.assertTrue(dst2.exists())
+        self.assertFalse(f1.exists())
+        self.assertFalse(f2.exists())
+
+        after_journal = lydra_app.load_journal()
+        kinds = {e.get("kind") for e in after_journal.get("entries") or []}
+        self.assertIn("tag_track", kinds)
+        self.assertIn("move_track", kinds)
+
 
 if __name__ == "__main__":
     unittest.main()

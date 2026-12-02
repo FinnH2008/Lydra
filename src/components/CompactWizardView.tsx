@@ -11,6 +11,7 @@ import {
   Disc3,
   Eye,
   FolderInput,
+  FolderKanban,
   FolderOpen,
   FolderTree,
   LayoutDashboard,
@@ -88,9 +89,12 @@ interface CompactWizardViewProps {
   activeSourceLabel: string | null;
   tracksToTagCount: number;
   pendingReRunCount: number;
+  albumBundleProposalCount?: number;
+  completeAlbumCount?: number;
   themePreference: ThemePreference;
   onChangeTheme: (next: ThemePreference) => void;
   onOpenChangelog: () => void;
+  onOpenAlbumBundler?: () => void;
   onBackendUrlChange: (url: string) => void;
   onCheckBackend: () => void;
   onRescanBackend: () => void;
@@ -242,9 +246,12 @@ export function CompactWizardView({
   activeSourceLabel,
   tracksToTagCount,
   pendingReRunCount,
+  albumBundleProposalCount = 0,
+  completeAlbumCount = 0,
   themePreference,
   onChangeTheme,
   onOpenChangelog,
+  onOpenAlbumBundler,
   onBackendUrlChange,
   onCheckBackend,
   onRescanBackend,
@@ -1570,6 +1577,24 @@ export function CompactWizardView({
                           </button>
                         )}
                       </>
+                    )}
+
+                    {onOpenAlbumBundler && tracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onOpenAlbumBundler}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[42px] sm:min-h-[40px] rounded-xl border border-emerald-400/45 bg-emerald-400/12 text-emerald-200 font-semibold text-xs sm:text-sm hover:bg-emerald-400/20 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <FolderKanban className="h-4 w-4 shrink-0" />
+                        <span>Alben bündeln</span>
+                        {(albumBundleProposalCount > 0 || completeAlbumCount > 0) && (
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-emerald-400/20 text-emerald-100 tabular-nums">
+                            {albumBundleProposalCount > 0
+                              ? `${albumBundleProposalCount} offen`
+                              : `${completeAlbumCount} voll`}
+                          </span>
+                        )}
+                      </button>
                     )}
                   </div>
                 </div>

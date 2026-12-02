@@ -241,3 +241,143 @@ test('EtaTracker estimates realistic throughput and formatEta shows calm German 
   assert.equal(formatEta(745, true), '12 Min.');
   assert.equal(formatEta(5100, true), '1 Std. 25 Min.');
 });
+
+test('analyzeAlbumBundleOpportunities detects split albums, complete albums, missing tracks, and isolates Slowed+Reverb', async () => {
+  const { analyzeAlbumBundleOpportunities } = await import('./albumBundler');
+  const scoringRel = {
+    releaseId: 'rel-scoring',
+    title: 'Scoring the End of the World',
+    albumArtist: 'Motionless in White',
+    year: '2022',
+    country: 'US',
+    format: 'Digital Media',
+    trackCount: 3,
+    isCompilation: false,
+    isRemixAlbum: false,
+    matchScore: 0.95,
+    tracklist: [
+      { position: 1, title: 'Meltdown', durationSec: 268 },
+      { position: 2, title: 'Sign of Life', durationSec: 221 },
+      { position: 3, title: 'Cyberhex', durationSec: 275 },
+    ],
+  };
+
+  const disguiseRel = {
+    releaseId: 'rel-disguise',
+    title: 'Disguise',
+    albumArtist: 'Motionless in White',
+    year: '2019',
+    country: 'US',
+    format: 'Digital Media',
+    trackCount: 3,
+    isCompilation: false,
+    isRemixAlbum: false,
+    matchScore: 0.94,
+    tracklist: [
+      { position: 1, title: 'Disguise', durationSec: 238 },
+      { position: 2, title: 'Headache', durationSec: 209 },
+      { position: 3, title: 'Thoughts & Prayers', durationSec: 241 },
+    ],
+  };
+
+  const baseTrack = (overrides: Record<string, unknown>) =>
+    ({
+      id: 't',
+      fileName: 'track.flac',
+      sourceRelativePath: 'Lossless/track.flac',
+      sourceDir: 'Lossless',
+      extension: '.flac',
+      codec: 'flac',
+      bitrateKbps: 950,
+      sampleRateHz: 44100,
+      bitDepth: 16,
+      durationSec: 240,
+      sizeBytes: 25_000_000,
+      artist: 'Motionless in White',
+      albumArtist: 'Motionless in White',
+      title: 'Meltdown',
+      album: 'Scoring the End of the World',
+      year: '2022',
+      genre: 'Metal',
+      trackNumber: '01',
+      discNumber: '1',
+      compilationFlag: false,
+      acoustidConfidence: 0.95,
+      matchedRelease: scoringRel,
+      availableReleases: [scoringRel],
+      sourceCandidates: [],
+      cover: { status: 'fetched', source: 'iTunes', resolution: '1200 px', embeddedBefore: false, imageUrl: 'https://example.com/cov.jpg' },
+      lyrics: { status: 'missing', source: 'none', syncedLrc: '', plainText: '' },
+      originalTags: { artist: 'Motionless in White', title: 'Meltdown', album: 'Scoring the End of the World' },
+      status: 'analyzed',
+      ...overrides,
+    }) as unknown as import('../types/lydra').AudioTrack;
+
+  const sampleTracks = [
+    // Scoring album split across standard folder, deluxe folder, and a loose Single!
+    baseTrack({ id: 's1', title: 'Meltdown', trackNumber: '01', sourceDir: 'Lossless/MIW/Scoring' }),
+    baseTrack({
+      id: 's2',
+      title: 'Sign of Life',
+      trackNumber: '02',
+      album: 'Scoring the End of the World (Deluxe Edition)',
+      sourceDir: 'Lossless/MIW/Scoring Deluxe',
+    }),
+    baseTrack({
+      id: 's3',
+      title: 'Cyberhex',
+      trackNumber: '',
+      album: 'Cyberhex - Single',
+      sourceDir: 'Lossless/MIW/Singles',
+      matchedRelease: null,
+    }),
+    // Slowed + Reverb edit MUST stay strictly excluded from album bundling
+    baseTrack({
+      id: 's4-slowed',
+      title: 'Cyberhex (Slowed + Reverb)',
+      album: 'Scoring the End of the World',
+      sourceDir: 'DJ-Remixes/MIW',
+    }),
+    // Disguise album: 2/3 tracks in 1 folder -> partial, missing "03 – Thoughts & Prayers"
+    baseTrack({
+      id: 'd1',
+      title: 'Disguise',
+      album: 'Disguise',
+      year: '2019',
+      trackNumber: '01',
+      sourceDir: 'Lossless/MIW/2019 - Disguise',
+      matchedRelease: disguiseRel,
+    }),
+    baseTrack({
+      id: 'd2',
+      title: 'Headache',
+      album: 'Disguise',
+      year: '2019',
+      trackNumber: '02',
+      sourceDir: 'Lossless/MIW/2019 - Disguise',
+      matchedRelease: disguiseRel,
+    }),
+  ];
+
+  const analysis = analyzeAlbumBundleOpportunities(sampleTracks);
+
+  // Scoring must be detected as a 1-click merge proposal AND as 100% complete (3/3) excluding s4-slowed
+  assert.equal(analysis.mergeProposals.length, 1);
+  const prop = analysis.mergeProposals[0];
+  assert.equal(prop.albumTitle, 'Scoring the End of the World');
+  assert.deepEqual(prop.trackIds.sort(), ['s1', 's2', 's3']);
+  assert.equal(prop.isComplete, true);
+  assert.equal(prop.completionPercent, 100);
+  assert.equal(prop.trackNumbersByTrackId['s3'], '03');
+
+  // Completeness list has Scoring (complete 3/3) and Disguise (partial 2/3 missing Thoughts & Prayers)
+  assert.equal(analysis.summary.completeCount, 1);
+  assert.equal(analysis.summary.totalAlbums, 2);
+  const disguiseEntry = analysis.completenessList.find((a) => a.albumTitle === 'Disguise');
+  assert.ok(disguiseEntry);
+  assert.equal(disguiseEntry.status, 'partial');
+  assert.equal(disguiseEntry.ownedCount, 2);
+  assert.equal(disguiseEntry.officialTrackCount, 3);
+  assert.deepEqual(disguiseEntry.missingTrackTitles, ['03 – Thoughts & Prayers']);
+});
+

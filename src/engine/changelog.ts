@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.5.1';
 export const CHANGELOG_STORAGE_KEY = 'lydra:lastSeenChangelogVersion';
 
 export type ChangelogCategory = 'feature' | 'improvement' | 'fix';
@@ -19,8 +19,41 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
-    version: '1.5.0',
+    version: '1.5.1',
     date: 'Neu',
+    title: 'Alben bündeln & Vollständigkeit, gemerkte Ansicht & schnellere Musik-ID',
+    summary:
+      'Erkennt zerrissene Alben automatisch, zeigt direkt alle vollständigen Alben (inkl. fehlender Tracks bei fast vollständigen Alben), erlaubt eigenes Album-Erstellen per Katalog-Suche und merkt sich deine gewählte Ansicht.',
+    items: [
+      {
+        category: 'feature',
+        title: 'Button „Alben bündeln & Vollständigkeit“ (Desktop & Handy)',
+        description:
+          'Erkennt verstreute Singles, Deluxe-Editionen und Review-Tracks desselben Albums und bündelt sie per 1-Klick inkl. offizieller Tracknummern, Cover und Rollback-Journal in einen gemeinsamen Ordner.',
+      },
+      {
+        category: 'feature',
+        title: 'Vollständige Alben auf einen Blick + eigenes Album erstellen',
+        description:
+          'Neuer Tab „Vollständigkeit“ zeigt sofort alle vollständigen (100 %), fast vollständigen (≥ 75 %, inkl. fehlender Songtitel) und unvollständigen Alben. Unter „Album erstellen“ lassen sich beliebige Tracks per Katalogsuche oder manuell zu einem neuen Album bündeln.',
+      },
+      {
+        category: 'fix',
+        title: 'Gewählte Ansicht wird dauerhaft gespeichert',
+        description:
+          'Lydra merkt sich deine Entscheidung zwischen Kompakt-Assistent und Vollansicht im Browser — der Auswahlbildschirm erscheint nicht mehr bei jedem Neuladen.',
+      },
+      {
+        category: 'improvement',
+        title: 'Schnellere Musik-ID & Ordnernamen-Fallback für ungetaggte Alben',
+        description:
+          '„_Review mit Musik-ID“ überspringt nach einem vollständigen Shazam-Treffer langsame MusicBrainz-Text-Fallbacks, rettet Geschwister-Tracks im Album-Ordner und ignoriert bereits manuell bestätigte Tracks. Album-First erkennt jetzt auch Album-Ordner ohne ID3-Album-Tag über den Ordnernamen.',
+      },
+    ],
+  },
+  {
+    version: '1.5.0',
+    date: 'Vorherig',
     title: 'Album-First Turbo-Engine, parallele Worker & 1-Klick Review-Sortierung',
     summary:
       'Bis zu 15× schnellere Phase-1-Analyse dank Album-First Vorauflösung, 4 parallelen Workern, parallelen Fallbacks, realistischer Zeitprognose und 1-Klick „Scannen & einsortieren“ direkt aus _Review/.',

@@ -8,6 +8,7 @@ import {
   Disc3,
   Film,
   FolderInput,
+  FolderKanban,
   FolderOpen,
   Pause,
   Play,
@@ -98,6 +99,9 @@ interface LibraryViewProps {
   onRetagWithAudioId: (options: { scope: 'review' | 'all' | 'selected'; trackIds?: string[] }) => void;
   onRescanReviewOnly: (options?: { trackIds?: string[]; useAudioId?: boolean; autoApply?: boolean }) => void;
   onBatchReviewAssign: (trackIds: string[], assignment: ManualAssignment) => void;
+  albumBundleProposalCount?: number;
+  completeAlbumCount?: number;
+  onOpenAlbumBundler?: () => void;
   onTriggerPendingReRun: () => void;
   onRescanBackend: () => void;
   onCleanupEmptyDirs: () => void;
@@ -168,6 +172,9 @@ export function LibraryView({
   onRetagWithAudioId,
   onRescanReviewOnly,
   onBatchReviewAssign,
+  albumBundleProposalCount = 0,
+  completeAlbumCount = 0,
+  onOpenAlbumBundler,
   onTriggerPendingReRun,
   onRescanBackend,
   onCleanupEmptyDirs,
@@ -1006,6 +1013,25 @@ export function LibraryView({
 
               {/* Clean, non-duplicated Action Buttons */}
               <div className="flex flex-wrap items-center gap-2">
+                {onOpenAlbumBundler && tracks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenAlbumBundler}
+                    className="flex-1 sm:flex-none min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-400/45 bg-emerald-400/12 text-emerald-200 text-xs font-semibold hover:bg-emerald-400/20 whitespace-nowrap transition-colors cursor-pointer"
+                    title="Zerrissene Alben bündeln, vollständige Alben prüfen & eigene Alben erstellen"
+                  >
+                    <FolderKanban className="h-3.5 w-3.5 shrink-0" />
+                    <span>Alben bündeln</span>
+                    {(albumBundleProposalCount > 0 || completeAlbumCount > 0) && (
+                      <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-emerald-400/20 text-emerald-100 tabular-nums">
+                        {albumBundleProposalCount > 0
+                          ? `${albumBundleProposalCount} offen`
+                          : `${completeAlbumCount} voll`}
+                      </span>
+                    )}
+                  </button>
+                )}
+
                 {reviewTotalCount > 0 && (
                   <button
                     type="button"

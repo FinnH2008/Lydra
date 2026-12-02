@@ -1,8 +1,14 @@
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArtistDedupeView } from './components/ArtistDedupeView';
+import {
+  AlbumBundlerModal,
+  BundleAlbumPayload,
+  CatalogLookupResult,
+} from './components/AlbumBundlerModal';
 import { BackupConfirmModal } from './components/BackupConfirmModal';
 import { ChangelogModal } from './components/ChangelogModal';
+import { analyzeAlbumBundleOpportunities } from './engine/albumBundler';
 import { CompactWizardView } from './components/CompactWizardView';
 import { DockerExportView } from './components/DockerExportView';
 import { DuplicatesView } from './components/DuplicatesView';
@@ -221,6 +227,7 @@ export default function App() {
   const [changelogOpen, setChangelogOpen] = useState<boolean>(() =>
     shouldShowChangelogPopup(loadSeenChangelogVersion())
   );
+  const [albumBundlerOpen, setAlbumBundlerOpen] = useState(false);
   const [pendingModeAfterBackup, setPendingModeAfterBackup] = useState<'tag' | 'rerun' | null>(
     null
   );
@@ -1170,6 +1177,131 @@ export default function App() {
     [backendConnected, backendUrl, showToast]
   );
 
+  const handleLookupAlbumCatalog = useCallback(
+    async (
+      artist: string,
+      album: string,
+      expectedTrackCount: number
+    ): Promise<CatalogLookupResult> => {
+      if (!backendConnected) {
+        return { found: false, bundle: null };
+      }
+      const res = await postBackendAction<CatalogLookupResult>(
+        backendUrl,
+        '/api/albums/lookup-catalog',
+        { artist, album, expectedTrackCount }
+      );
+      if (!res.ok) {
+        showToast(`Katalog-Suche fehlgeschlagen: ${res.error}`);
+        return { found: false, bundle: null };
+      }
+      return res.data;
+    },
+    [backendConnected, backendUrl, showToast]
+  );
+
+  const handleBundleAlbum = useCallback(
+    async (payload: BundleAlbumPayload): Promise<boolean> => {
+      if (payload.trackIds.length === 0) return false;
+      if (queue.status === 'running' || queue.status === 'paused') {
+        showToast('Es läuft bereits eine Hintergrund-Aufgabe. Bitte kurz warten.');
+        return false;
+      }
+
+      if (backendConnected) {
+        const res = await postBackendAction<{
+          updatedCount?: number;
+          taggedCount?: number;
+          movedCount?: number;
+          appliedOnDisk?: boolean;
+          backupRequired?: boolean;
+          targetAlbumFolder?: string;
+        }>(backendUrl, '/api/albums/bundle', {
+          ...payload,
+          config,
+        });
+        if (!res.ok) {
+          showToast(`Album-Bündelung fehlgeschlagen: ${res.error}`);
+          return false;
+        }
+        await checkAndLoadBackend(backendUrl, true);
+        if (res.data.appliedOnDisk) {
+          showToast(
+            `Album „${payload.albumArtist} — ${payload.albumTitle}“ gebündelt (${res.data.taggedCount ?? 0} getaggt, ${res.data.movedCount ?? 0} verschoben).`
+          );
+        } else if (res.data.backupRequired) {
+          showToast(
+            `Album „${payload.albumTitle}“ als Plan gespeichert (${res.data.updatedCount ?? payload.trackIds.length} Tracks) — bitte Backup bestätigen zum Einsortieren.`
+          );
+        } else {
+          showToast(
+            `Album „${payload.albumTitle}“ im Plan gebündelt (${res.data.updatedCount ?? payload.trackIds.length} Tracks).`
+          );
+        }
+        return true;
+      }
+
+      // Browser/Demo-Modus: direkt lokal auf Tracks anwenden
+      const idSet = new Set(payload.trackIds);
+      const releaseId = `bundle-local-${payload.albumArtist.toLowerCase()}-${payload.albumTitle.toLowerCase()}`;
+      setTracks((prev) => {
+        const chosenTracks = prev.filter((t) => idSet.has(t.id));
+        const tracklist =
+          payload.officialTracklist && payload.officialTracklist.length > 0
+            ? payload.officialTracklist
+            : chosenTracks.map((t, idx) => ({
+                position: Number(payload.trackNumbersByTrackId?.[t.id] || t.trackNumber) || idx + 1,
+                title: t.title || t.fileName,
+                durationSec: t.durationSec || 0,
+              }));
+        const relObj = {
+          releaseId,
+          title: payload.albumTitle,
+          albumArtist: payload.isCompilation ? 'Various Artists' : payload.albumArtist,
+          year: payload.year || '',
+          country: 'XW',
+          format: 'Digital Media (Album-Bundler)',
+          trackCount: Math.max(payload.officialTrackCount ?? 0, tracklist.length, chosenTracks.length),
+          isCompilation: Boolean(payload.isCompilation),
+          isRemixAlbum: false,
+          matchScore: 0.96,
+          tracklist,
+        };
+        return prev.map((t) => {
+          if (!idSet.has(t.id)) return t;
+          const explicitTn = payload.trackNumbersByTrackId?.[t.id];
+          return {
+            ...t,
+            album: payload.albumTitle,
+            albumArtist: payload.isCompilation ? 'Various Artists' : payload.albumArtist,
+            year: payload.year || t.year,
+            compilationFlag: Boolean(payload.isCompilation),
+            trackNumber: explicitTn ? explicitTn.padStart(2, '0') : t.trackNumber,
+            manualAssignment: 'album_track',
+            matchedRelease: relObj,
+            acoustidConfidence: Math.max(t.acoustidConfidence ?? 0, 0.96),
+            lookupError: null,
+            detachReason: null,
+            pendingReRunTagAndMove: true,
+            cover: payload.coverUrl
+              ? {
+                  ...t.cover,
+                  status: 'fetched',
+                  source: 'Apple Music / iTunes',
+                  imageUrl: payload.coverUrl,
+                }
+              : t.cover,
+          };
+        });
+      });
+      showToast(
+        `Album „${payload.albumArtist} — ${payload.albumTitle}“ (${payload.trackIds.length} Tracks) gebündelt.`
+      );
+      return true;
+    },
+    [backendConnected, backendUrl, checkAndLoadBackend, config, queue.status, showToast]
+  );
+
   const buildTagPayload = useCallback(
     (subset?: AudioTrack[]) => {
       const sourceTracks = subset ?? tracks;
@@ -1821,6 +1953,11 @@ export default function App() {
     return Array.from(evaluation.trackPlans.values()).filter((p) => !p.willSkipInMode2).length;
   }, [evaluation.trackPlans]);
 
+  const albumBundleSummary = useMemo(
+    () => analyzeAlbumBundleOpportunities(tracks, evaluation.trackPlans).summary,
+    [tracks, evaluation.trackPlans]
+  );
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen bg-studio-bg text-slate-100">
@@ -1878,9 +2015,12 @@ export default function App() {
                 activeSourceLabel={activeSourceLabel}
                 tracksToTagCount={tracksToTagInMode2}
                 pendingReRunCount={pendingReRunTracks.length}
+                albumBundleProposalCount={albumBundleSummary.mergeProposalCount}
+                completeAlbumCount={albumBundleSummary.completeCount}
                 themePreference={themePreference}
                 onChangeTheme={setThemePreference}
                 onOpenChangelog={() => setChangelogOpen(true)}
+                onOpenAlbumBundler={() => setAlbumBundlerOpen(true)}
                 onBackendUrlChange={setBackendUrl}
                 onCheckBackend={() => void checkAndLoadBackend(backendUrl, false)}
                 onRescanBackend={() => void handleRescanBackend()}
@@ -1996,6 +2136,9 @@ export default function App() {
               onRetagWithAudioId={(opts) => void handleRetagWithAudioId(opts)}
               onRescanReviewOnly={(opts) => void handleRescanReviewOnly(opts)}
               onBatchReviewAssign={(ids, assignment) => void handleBatchReviewAssign(ids, assignment)}
+              albumBundleProposalCount={albumBundleSummary.mergeProposalCount}
+              completeAlbumCount={albumBundleSummary.completeCount}
+              onOpenAlbumBundler={() => setAlbumBundlerOpen(true)}
               onTriggerPendingReRun={() => void handleTriggerPrimaryAction()}
               onRescanBackend={() => void handleRescanBackend()}
               onCleanupEmptyDirs={() => void handleCleanupEmptyDirs()}
@@ -2084,6 +2227,19 @@ export default function App() {
             setPendingModeAfterBackup(null);
           }}
           onConfirm={() => void handleConfirmBackupModal()}
+        />
+
+        {/* Album Bundler & Completeness Modal */}
+        <AlbumBundlerModal
+          open={albumBundlerOpen}
+          onClose={() => setAlbumBundlerOpen(false)}
+          tracks={tracks}
+          trackPlans={evaluation.trackPlans}
+          backendConnected={backendConnected}
+          backupConfirmed={Boolean(journal.backupConfirmedAt)}
+          queueBusy={queue.status === 'running' || queue.status === 'paused'}
+          onBundleAlbum={handleBundleAlbum}
+          onLookupCatalog={handleLookupAlbumCatalog}
         />
 
         {/* Changelog Popup ("Was ist neu in Lydra?") */}

@@ -330,7 +330,7 @@ async def _app_lifespan(_app: FastAPI):
             active_task.cancel()
 
 
-app = FastAPI(title="Lydra", version="1.5.0", lifespan=_app_lifespan)
+app = FastAPI(title="Lydra", version="1.5.1", lifespan=_app_lifespan)
 
 _default_cors = (
     "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
@@ -1555,7 +1555,7 @@ _FX_EDIT_VARIANT_RE = re.compile(
 )
 _FEAT_SPLIT_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|with|x)\s+", re.IGNORECASE)
 _QUERY_CLEAN_PARENS_RE = re.compile(
-    r"\s*[\(\[](?:remaster(?:ed)?(?:\s+\d{4})?|deluxe(?:\s+edition)?|explicit(?:\s+version)?|clean(?:\s+version)?|official\s+(?:video|audio|lyric\s+video|music\s+video)|hd|hq|feat\.?[^\)\]]*|ft\.?[^\)\]]*|featuring[^\)\]]*|with\s+[^\)\]]*|radio\s+(?:version|edit)|album\s+version|single\s+version|bonus\s+track|digital\s+edition)[\)\]]",
+    r"\s*[\(\[](?:remaster(?:ed)?(?:\s+\d{4})?|(?:super\s+)?deluxe(?:\s+(?:edition|version))?|(?:expanded|special|anniversary|complete|standard|collector'?s?)\s+(?:edition|version)|explicit(?:\s+version)?|clean(?:\s+version)?|official\s+(?:video|audio|lyric\s+video|music\s+video)|hd|hq|feat\.?[^\)\]]*|ft\.?[^\)\]]*|featuring[^\)\]]*|with\s+[^\)\]]*|radio\s+(?:version|edit)|album\s+version|single\s+version|bonus\s+track(?:s)?(?:\s+version)?|digital\s+edition)[\)\]]",
     re.IGNORECASE,
 )
 _BARE_FEAT_SUFFIX_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.+$", re.IGNORECASE)
@@ -2468,38 +2468,116 @@ def _match_track_against_album_bundle(
     return best
 
 
+_GENERIC_DIR_NAMES_LOWER = {
+    "",
+    ".",
+    "music",
+    "musik",
+    "lossless",
+    "lossy",
+    "low-quality",
+    "_review",
+    "_duplikate",
+    "dj-remixes",
+    "new musik",
+    "downloads",
+    "download",
+    "unsorted",
+    "singles",
+    "singles & lose tracks",
+    "tracks",
+    "songs",
+    "misc",
+    "various",
+    "various artists",
+    "unknown",
+    "unbekannt",
+}
+_DISC_SUBDIR_RE = re.compile(r"^(?:cd|disc|disk)\s*\d+$", re.IGNORECASE)
+_YEAR_PREFIX_DIR_RE = re.compile(r"^(?:19|20)\d{2}\s*[-–—._]\s*(.+)$")
+
+
+def _infer_album_from_dir(source_dir: str, dominant_artist: str = "") -> str:
+    """Leitet einen sauberen Albumnamen aus dem Ordnernamen ab, wenn Dateien keine Album-Tags tragen."""
+    parts = [p.strip() for p in str(source_dir or "").replace("\\", "/").split("/") if p.strip()]
+    if not parts:
+        return ""
+    leaf = parts[-1]
+    if _DISC_SUBDIR_RE.match(leaf) and len(parts) >= 2:
+        leaf = parts[-2]
+    if leaf.lower() in _GENERIC_DIR_NAMES_LOWER:
+        return ""
+    m_yr = _YEAR_PREFIX_DIR_RE.match(leaf)
+    if m_yr and m_yr.group(1).strip():
+        leaf = m_yr.group(1).strip()
+    # Falls Ordner "Artist - Album" heisst und zum dominanten Kuenstler passt, Kuenstler-Praefix abziehen
+    if " - " in leaf:
+        left, right = leaf.split(" - ", 1)
+        if right.strip() and dominant_artist and _token_similarity(left, dominant_artist) >= 0.78:
+            leaf = right.strip()
+    if dominant_artist and _token_similarity(leaf, dominant_artist) >= 0.90:
+        # Ordner heisst nur wie der Kuenstler selbst (z. B. "/music/Daft Punk/") -> kein Albumname
+        return ""
+    return leaf if len(leaf) >= 2 else ""
+
+
 async def _pre_resolve_album_folders(
     tracks: List[Dict[str, Any]],
     indices: List[int],
     force_refresh: bool = False,
 ) -> Dict[int, Dict[str, Any]]:
-    """Gruppiert Tracks nach (sourceDir, album) und loest jedes Album mit >= 2 Tracks in 1 Katalog-Abfrage auf."""
-    groups: Dict[Tuple[str, str], List[int]] = {}
+    """Gruppiert Tracks nach (sourceDir, album) (oder Ordnername-Fallback) und loest jedes Album mit >= 2 Tracks in 1 Katalog-Abfrage auf."""
+    # Erst pro Ordner dominanten Kuenstler ermitteln, damit Ordnername-Fallback Artist-Praefixe sauber erkennt
+    dir_artist_counts: Dict[str, Dict[str, int]] = {}
     for idx in indices:
         if idx < 0 or idx >= len(tracks):
             continue
         t = tracks[idx]
         if not isinstance(t, dict):
             continue
-        alb = str(t.get("album") or "").strip()
         sdir = str(t.get("sourceDir") or "").strip()
-        if not alb or not sdir:
+        if not sdir:
             continue
-        key = (sdir.lower(), _norm_cmp(alb))
-        if key[1]:
-            groups.setdefault(key, []).append(idx)
+        a = str(t.get("albumArtist") or t.get("artist") or "").strip()
+        if a and not _is_unknown_artist(a):
+            dmap = dir_artist_counts.setdefault(sdir.lower(), {})
+            dmap[a] = dmap.get(a, 0) + 1
+
+    groups: Dict[Tuple[str, str], List[int]] = {}
+    group_sample_album: Dict[Tuple[str, str], str] = {}
+    for idx in indices:
+        if idx < 0 or idx >= len(tracks):
+            continue
+        t = tracks[idx]
+        if not isinstance(t, dict):
+            continue
+        sdir = str(t.get("sourceDir") or "").strip()
+        if not sdir:
+            continue
+        alb = str(t.get("album") or "").strip()
+        if not alb:
+            dmap = dir_artist_counts.get(sdir.lower()) or {}
+            dom_a = max(dmap.items(), key=lambda kv: kv[1])[0] if dmap else ""
+            alb = _infer_album_from_dir(sdir, dom_a)
+        if not alb:
+            continue
+        norm_alb = _norm_cmp(_clean_query_title(alb) or alb)
+        if not norm_alb:
+            continue
+        key = (sdir.lower(), norm_alb)
+        groups.setdefault(key, []).append(idx)
+        if key not in group_sample_album:
+            group_sample_album[key] = alb
 
     album_jobs: List[Tuple[str, str, List[int]]] = []
-    for _key, idxs in groups.items():
+    for key, idxs in groups.items():
         if len(idxs) < 2:
             continue
         # Dominanten Kuenstler des Album-Ordners bestimmen
         artist_counts: Dict[str, int] = {}
-        sample_album = ""
+        sample_album = group_sample_album.get(key, "")
         for i in idxs:
             t = tracks[i]
-            if not sample_album:
-                sample_album = str(t.get("album") or "").strip()
             a = str(t.get("albumArtist") or t.get("artist") or "").strip()
             if a and not _is_unknown_artist(a):
                 artist_counts[a] = artist_counts.get(a, 0) + 1
@@ -5249,6 +5327,26 @@ class BatchAssignTracksRequest(BaseModel):
     manualAssignment: str = "album_track"  # "album_track" | "dj_remix" | "duplicate" | "none"
 
 
+class AlbumCatalogLookupRequest(BaseModel):
+    artist: str = ""
+    album: str = ""
+    expectedTrackCount: int = 0
+
+
+class AlbumBundleRequest(BaseModel):
+    trackIds: List[str] = []
+    albumTitle: str = ""
+    albumArtist: str = ""
+    year: Optional[str] = None
+    coverUrl: Optional[str] = None
+    isCompilation: bool = False
+    officialTrackCount: Optional[int] = None
+    officialTracklist: Optional[List[Dict[str, Any]]] = None
+    trackNumbersByTrackId: Optional[Dict[str, str]] = None
+    applyNow: bool = True
+    config: Optional[Dict[str, Any]] = None
+
+
 _INBOX_TEMP_EXTS = {
     ".part",
     ".tmp",
@@ -6164,7 +6262,7 @@ async def api_health() -> Dict[str, Any]:
     journal = load_journal()
     return {
         "status": "ok",
-        "version": "1.5.0",
+        "version": "1.5.1",
         "music_dir": str(MUSIC_DIR),
         "music_dir_exists": _path_exists_safe(MUSIC_DIR),
         "essentia_available": ESSENTIA_AVAILABLE,
@@ -7000,6 +7098,289 @@ async def api_batch_assign_tracks(req: BatchAssignTracksRequest) -> Dict[str, An
     return {
         "updatedCount": updated_count,
         "manualAssignment": req.manualAssignment,
+    }
+
+
+@app.post("/api/albums/lookup-catalog")
+async def api_albums_lookup_catalog(req: AlbumCatalogLookupRequest) -> Dict[str, Any]:
+    """Sucht ein offizielles Album inkl. voller Trackliste & Cover via Apple Music / iTunes (+ Deezer-Fallback)."""
+    artist = str(req.artist or "").strip()
+    album = str(req.album or "").strip()
+    if not album:
+        raise HTTPException(status_code=400, detail="Bitte einen Albumnamen angeben.")
+    bundle = await _resolve_album_release_cached(
+        artist or "Various Artists",
+        album,
+        expected_track_count=max(0, int(req.expectedTrackCount or 0)),
+        force_refresh=False,
+    )
+    if not bundle or not isinstance(bundle.get("release"), dict):
+        return {"found": False, "bundle": None}
+    return {"found": True, "bundle": bundle}
+
+
+@app.post("/api/albums/bundle")
+async def api_albums_bundle(req: AlbumBundleRequest) -> Dict[str, Any]:
+    """Buendelt ausgewaehlte Tracks in ein einheitliches Album (mit striktem Backup-Gate & Rollback-Journal)."""
+    if _is_job_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Eine Hintergrund-Aufgabe laeuft gerade. Bitte kurz warten, bis sie abgeschlossen ist.",
+        )
+
+    clean_album = str(req.albumTitle or "").strip()
+    clean_artist = "Various Artists" if req.isCompilation else str(req.albumArtist or "").strip()
+    clean_year = str(req.year or "").strip()[:4]
+    if clean_year and not clean_year.isdigit():
+        clean_year = ""
+
+    if not req.trackIds:
+        raise HTTPException(status_code=400, detail="Keine Tracks zum Buendeln ausgewaehlt.")
+    if not clean_album:
+        raise HTTPException(status_code=400, detail="Bitte einen Albumnamen angeben.")
+    if not clean_artist:
+        raise HTTPException(status_code=400, detail="Bitte einen Album-Kuenstler angeben.")
+
+    state = await asyncio.to_thread(load_persisted_state)
+    if not state or not isinstance(state.get("tracks"), list):
+        raise HTTPException(status_code=404, detail="Kein gespeicherter Bibliotheksstand vorhanden.")
+
+    cfg = {**build_server_config(), **(req.config or {})}
+    tracks: List[Dict[str, Any]] = state["tracks"]
+    id_set = set(req.trackIds)
+    matched_indices: List[int] = [
+        idx for idx, t in enumerate(tracks) if isinstance(t, dict) and t.get("id") in id_set
+    ]
+    if not matched_indices:
+        raise HTTPException(status_code=404, detail="Keine der ausgewaehlten Track-IDs gefunden.")
+
+    # Trackliste fuer das gemeinsame Release zusammenstellen
+    if isinstance(req.officialTracklist, list) and len(req.officialTracklist) > 0:
+        release_tracklist = [
+            {
+                "position": int(item.get("position") or (i + 1)),
+                "title": str(item.get("title") or "").strip(),
+                "durationSec": int(item.get("durationSec") or 0),
+            }
+            for i, item in enumerate(req.officialTracklist)
+            if isinstance(item, dict) and str(item.get("title") or "").strip()
+        ]
+    else:
+        release_tracklist = []
+        for pos_idx, ti in enumerate(matched_indices, start=1):
+            trk = tracks[ti]
+            raw_tn = (req.trackNumbersByTrackId or {}).get(str(trk.get("id") or "")) or trk.get("trackNumber") or ""
+            pos = int(str(raw_tn).strip()) if str(raw_tn).strip().isdigit() else pos_idx
+            release_tracklist.append(
+                {
+                    "position": pos,
+                    "title": str(trk.get("title") or Path(str(trk.get("fileName") or "Track")).stem),
+                    "durationSec": int(trk.get("durationSec") or 0),
+                }
+            )
+        release_tracklist.sort(key=lambda item: item["position"])
+
+    release_track_count = max(
+        int(req.officialTrackCount or 0),
+        len(release_tracklist),
+        len(matched_indices),
+    )
+    release_id = f"bundle-{hashlib.sha1(f'{clean_artist.lower()}|{clean_album.lower()}|{clean_year}'.encode('utf-8')).hexdigest()[:12]}"
+    bundle_release = {
+        "releaseId": release_id,
+        "title": clean_album,
+        "albumArtist": clean_artist,
+        "year": clean_year,
+        "country": "XW",
+        "format": "Digital Media (Album-Bundler)",
+        "trackCount": release_track_count,
+        "isCompilation": bool(req.isCompilation),
+        "isRemixAlbum": "remix" in clean_album.lower(),
+        "matchScore": 0.96,
+        "tracklist": release_tracklist,
+    }
+
+    # Bestes vorhandenes Cover aus Request oder einem der Tracks waehlen
+    chosen_cover_url = str(req.coverUrl or "").strip()
+    if not chosen_cover_url:
+        for ti in matched_indices:
+            cov = tracks[ti].get("cover")
+            if isinstance(cov, dict) and str(cov.get("imageUrl") or "").strip():
+                chosen_cover_url = str(cov["imageUrl"]).strip()
+                break
+
+    # Einheitliche Album-Qualitaet ueber alle gebuendelten Tracks bestimmen
+    qualities = [
+        _classify_quality_py(str(tracks[ti].get("codec") or ""), int(tracks[ti].get("bitrateKbps") or 0), cfg)
+        for ti in matched_indices
+    ]
+    if "lossy_low" in qualities:
+        album_quality = "lossy_low"
+    elif "lossy_high" in qualities:
+        album_quality = "lossy_high"
+    else:
+        album_quality = "lossless"
+
+    # Metadaten in state["tracks"] vereinheitlichen
+    tn_map = req.trackNumbersByTrackId or {}
+    for seq_idx, ti in enumerate(matched_indices, start=1):
+        trk = tracks[ti]
+        tid = str(trk.get("id") or "")
+        trk["album"] = clean_album
+        trk["albumArtist"] = clean_artist
+        if not req.isCompilation and _is_unknown_artist(str(trk.get("artist") or "")):
+            trk["artist"] = clean_artist
+        if clean_year:
+            trk["year"] = clean_year
+        trk["compilationFlag"] = bool(req.isCompilation)
+        trk["manualAssignment"] = "album_track"
+        trk["matchedRelease"] = dict(bundle_release)
+        trk["acoustidConfidence"] = max(float(trk.get("acoustidConfidence") or 0.0), 0.96)
+        trk["lookupError"] = None
+        trk["detachReason"] = None
+
+        explicit_tn = str(tn_map.get(tid) or "").strip()
+        if explicit_tn.isdigit() and int(explicit_tn) > 0:
+            trk["trackNumber"] = explicit_tn.zfill(2)
+            trk["matchedReleaseTrackPos"] = int(explicit_tn)
+        elif not str(trk.get("trackNumber") or "").strip().isdigit():
+            # Versuche Tracknummer aus der offiziellen Trackliste abzuleiten
+            norm_t = _norm_cmp(str(trk.get("title") or ""))
+            matched_pos = 0
+            for item in release_tracklist:
+                if _norm_cmp(str(item.get("title") or "")) == norm_t:
+                    matched_pos = int(item.get("position") or 0)
+                    break
+            final_pos = matched_pos if matched_pos > 0 else seq_idx
+            trk["trackNumber"] = str(final_pos).zfill(2)
+            trk["matchedReleaseTrackPos"] = final_pos
+
+        if chosen_cover_url:
+            cur_cov = dict(trk.get("cover") or {})
+            if not cur_cov.get("imageUrl") or bool(req.coverUrl):
+                cur_cov["status"] = "fetched"
+                cur_cov["source"] = cur_cov.get("source") or "Album-Bundler"
+                cur_cov["resolution"] = cur_cov.get("resolution") or "<= 1200 px"
+                cur_cov["imageUrl"] = chosen_cover_url
+                trk["cover"] = cur_cov
+
+        trk["pendingReRunTagAndMove"] = True
+
+    journal = await asyncio.to_thread(load_journal)
+    backup_confirmed = bool(journal.get("backupConfirmedAt"))
+
+    if not req.applyNow or not backup_confirmed:
+        await asyncio.to_thread(save_persisted_state, state)
+        return {
+            "updatedCount": len(matched_indices),
+            "taggedCount": 0,
+            "movedCount": 0,
+            "appliedOnDisk": False,
+            "backupRequired": bool(req.applyNow and not backup_confirmed),
+            "targetAlbumFolder": f"{clean_year} - {clean_album}" if clean_year else clean_album,
+            "release": bundle_release,
+        }
+
+    # Backup ist bestaetigt -> jetzt direkt taggen & atomar in einen gemeinsamen Album-Ordner verschieben!
+    root_dir = (
+        "Lossless"
+        if album_quality == "lossless"
+        else ("Lossy/Low-Quality" if album_quality == "lossy_low" else "Lossy")
+    )
+    artist_folder = "Various Artists" if req.isCompilation else _sanitize_path_segment_py(clean_artist)
+    safe_album = _sanitize_path_segment_py(clean_album)
+    album_folder = f"{clean_year} - {safe_album}" if clean_year and len(clean_year) == 4 else safe_album
+
+    used_rel_lower: Set[str] = {
+        str(t.get("sourceRelativePath") or "").lower()
+        for idx, t in enumerate(tracks)
+        if idx not in set(matched_indices) and isinstance(t, dict) and t.get("sourceRelativePath")
+    }
+
+    tag_items: List[Dict[str, Any]] = []
+    move_items: List[Dict[str, Any]] = []
+    idx_by_tid: Dict[str, int] = {}
+
+    for ti in matched_indices:
+        trk = tracks[ti]
+        src_rel = str(trk.get("sourceRelativePath") or "")
+        if not src_rel:
+            continue
+        try:
+            src_p = safe_resolve_under_music(src_rel)
+        except HTTPException:
+            continue
+        if not src_p.exists():
+            continue
+
+        ext = str(trk.get("extension") or src_p.suffix or ".mp3").lower()
+        safe_title = _sanitize_path_segment_py(str(trk.get("title") or src_p.stem))
+        raw_tn = str(trk.get("trackNumber") or "").strip()
+        tn_prefix = f"{raw_tn.zfill(2)} - " if raw_tn.isdigit() else ""
+        if req.isCompilation:
+            safe_trk_artist = _sanitize_path_segment_py(str(trk.get("artist") or "Unbekannt"))
+            file_part = f"{tn_prefix}{safe_trk_artist} - {safe_title}{ext}"
+        else:
+            file_part = f"{tn_prefix}{safe_title}{ext}"
+        raw_target = f"{root_dir}/{artist_folder}/{album_folder}/{file_part}"
+        if raw_target.lower() == src_rel.lower():
+            target_rel = src_rel
+            used_rel_lower.add(target_rel.lower())
+        else:
+            target_rel = _ensure_unique_target_rel(raw_target, used_rel_lower)
+
+        tid = str(trk.get("id") or f"bnd-{ti}")
+        idx_by_tid[tid] = ti
+        tag_items.append({**trk, "isDjRemix": False})
+        if target_rel != src_rel:
+            move_items.append({"trackId": tid, "fromPath": src_rel, "toPath": target_rel})
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    tagged_count = 0
+    tagged_ids: Set[str] = set()
+    if tag_items:
+        tagged_count, _tag_skip, tagged_ids = await asyncio.to_thread(
+            _execute_tag_entries, tag_items, cfg, "rerun"
+        )
+
+    moved_count = 0
+    actual_moves: Dict[str, str] = {}
+    if move_items:
+        moved_count, _removed_dirs, actual_moves = await asyncio.to_thread(
+            _execute_move_entries, move_items, [], cfg, "rerun"
+        )
+
+    for tid, ti in idx_by_tid.items():
+        trk = tracks[ti]
+        if tid in tagged_ids:
+            trk["taggedAt"] = now_iso
+        if tid in actual_moves:
+            new_rel = actual_moves[tid]
+            trk["sourceRelativePath"] = new_rel
+            trk["movedToPath"] = new_rel
+            trk["fileName"] = Path(new_rel).name
+            new_parent = Path(new_rel).parent.as_posix()
+            trk["sourceDir"] = "" if new_parent == "." else new_parent
+            trk["status"] = "moved"
+        elif tid in tagged_ids:
+            trk["status"] = "tagged"
+        trk["pendingReRunTagAndMove"] = False
+
+    state["tracks"] = tracks
+    state["mode1Completed"] = True
+    await asyncio.to_thread(save_persisted_state, state)
+    print(
+        f"[Lydra] Album gebuendelt: '{clean_artist} — {clean_album}' ({len(matched_indices)} Tracks, getaggt={tagged_count}, verschoben={moved_count}).",
+        flush=True,
+    )
+    return {
+        "updatedCount": len(matched_indices),
+        "taggedCount": tagged_count,
+        "movedCount": moved_count,
+        "appliedOnDisk": True,
+        "backupRequired": False,
+        "targetAlbumFolder": f"{root_dir}/{artist_folder}/{album_folder}",
+        "release": bundle_release,
     }
 
 
