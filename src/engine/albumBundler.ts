@@ -66,7 +66,7 @@ export interface AlbumBundleAnalysis {
 }
 
 const ALBUM_EDITION_SUFFIX_RE =
-  /\s*(?:[\(\[](?:remaster(?:ed)?(?:\s+\d{4})?|(?:super\s+)?deluxe(?:\s+(?:edition|version))?|(?:expanded|special|anniversary|complete|standard|collector'?s?|digital|limited|international|bonus\s+track(?:s)?)\s*(?:edition|version)?|explicit(?:\s+version)?|clean(?:\s+version)?|disc\s*\d+|cd\s*\d+|single|ep)[\)\]]|\s*[-–—]\s*(?:single|ep|deluxe(?:\s+edition)?|remaster(?:ed)?)\s*$)/gi;
+  /\s*(?:[\(\[](?:remaster(?:ed)?(?:\s+\d{4})?|(?:super\s+)?deluxe(?:\s+(?:edition|version))?|(?:\d+(?:st|nd|rd|th)\s+)?(?:expanded|special|anniversary|complete|standard|collector'?s?|digital|limited|international|bonus\s+track(?:s)?)\s*(?:edition|version)?|explicit(?:\s+version)?|clean(?:\s+version)?|disc\s*\d+|cd\s*\d+|single|ep)[\)\]]|\s*[-–—]\s*(?:single|ep|deluxe(?:\s+edition)?|remaster(?:ed)?)\s*$)/gi;
 
 const SINGLE_EP_HINT_RE = /(?:[-–—]\s*(?:single|ep)\s*$|[\(\[]\s*(?:single|ep)\s*[\)\]]\s*$)/i;
 
@@ -238,11 +238,17 @@ function computeTracklistCompleteness(
   }
 
   if (!effectiveOfficialCount) {
+    const seqMax = matchedPositions.size > 0 ? Math.max(...matchedPositions) : 0;
+    const isGaplessSeq =
+      ownedUniqueCount >= 2 &&
+      seqMax === ownedUniqueCount &&
+      matchedPositions.size === ownedUniqueCount &&
+      Array.from({ length: seqMax }, (_, i) => i + 1).every((n) => matchedPositions.has(n));
     return {
       ownedUniqueCount,
-      effectiveOfficialCount: null,
-      completionPercent: null,
-      status: 'unknown',
+      effectiveOfficialCount: isGaplessSeq ? ownedUniqueCount : null,
+      completionPercent: isGaplessSeq ? 100 : null,
+      status: isGaplessSeq ? 'complete' : 'unknown',
       missingTrackTitles: [],
       trackNumbersByTrackId,
     };
