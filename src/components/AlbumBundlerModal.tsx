@@ -64,6 +64,7 @@ interface AlbumBundlerModalProps {
   queueBusy: boolean;
   onBundleAlbum: (payload: BundleAlbumPayload) => Promise<boolean>;
   onLookupCatalog?: (artist: string, album: string, expectedTrackCount: number) => Promise<CatalogLookupResult>;
+  onDeepScanAlbums?: () => Promise<void>;
   initialTab?: 'proposals' | 'completeness' | 'create';
 }
 
@@ -77,6 +78,7 @@ export function AlbumBundlerModal({
   queueBusy,
   onBundleAlbum,
   onLookupCatalog,
+  onDeepScanAlbums,
   initialTab,
 }: AlbumBundlerModalProps) {
   const analysis = useMemo(
@@ -408,14 +410,39 @@ export function AlbumBundlerModal({
               Führt verstreute Singles, Deluxe-Editionen &amp; Review-Tracks zusammen, zeigt vollständige Alben und erstellt eigene Alben.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Schließen"
-            className="h-9 w-9 rounded-xl border border-studio-border bg-studio-bg text-slate-400 hover:text-slate-100 hover:border-slate-500 inline-flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {backendConnected && onDeepScanAlbums && (
+              <button
+                type="button"
+                disabled={queueBusy || busyKey !== null}
+                onClick={async () => {
+                  setBusyKey('__deepscan__');
+                  try {
+                    await onDeepScanAlbums();
+                  } finally {
+                    setBusyKey(null);
+                  }
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-sky-400/40 bg-sky-400/12 text-sky-200 text-xs font-semibold hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                title="Lädt fehlende Katalog-Tracklisten & Tracknummern für alle Alben nach"
+              >
+                {busyKey === '__deepscan__' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Search className="h-3.5 w-3.5" />
+                )}
+                <span>Deep-Scan (Katalog)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Schließen"
+              className="h-9 w-9 rounded-xl border border-studio-border bg-studio-bg text-slate-400 hover:text-slate-100 hover:border-slate-500 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Backup Mode Banner */}

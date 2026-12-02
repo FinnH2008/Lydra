@@ -1200,6 +1200,33 @@ export default function App() {
     [backendConnected, backendUrl, showToast]
   );
 
+  const handleDeepScanAlbums = useCallback(async (): Promise<void> => {
+    if (!backendConnected) return;
+    if (queue.status === 'running' || queue.status === 'paused') {
+      showToast('Es läuft bereits eine Hintergrund-Aufgabe. Bitte kurz warten.');
+      return;
+    }
+    showToast('Album-Deep-Scan läuft — lade fehlende Katalog-Tracklisten …');
+    const res = await postBackendAction<{
+      scannedAlbums?: number;
+      resolvedAlbums?: number;
+      updatedTracks?: number;
+    }>(backendUrl, '/api/albums/deep-scan', {});
+    if (!res.ok) {
+      showToast(`Album-Deep-Scan fehlgeschlagen: ${res.error}`);
+      return;
+    }
+    await checkAndLoadBackend(backendUrl, true);
+    const resolved = res.data.resolvedAlbums ?? 0;
+    const scanned = res.data.scannedAlbums ?? 0;
+    const updated = res.data.updatedTracks ?? 0;
+    showToast(
+      scanned === 0
+        ? 'Alle Alben haben bereits vollständige Katalog-Tracklisten.'
+        : `Album-Deep-Scan: ${resolved}/${scanned} Alben aufgelöst (${updated} Tracks aktualisiert).`
+    );
+  }, [backendConnected, backendUrl, checkAndLoadBackend, queue.status, showToast]);
+
   const handleBundleAlbum = useCallback(
     async (payload: BundleAlbumPayload): Promise<boolean> => {
       if (payload.trackIds.length === 0) return false;
@@ -2240,6 +2267,7 @@ export default function App() {
           queueBusy={queue.status === 'running' || queue.status === 'paused'}
           onBundleAlbum={handleBundleAlbum}
           onLookupCatalog={handleLookupAlbumCatalog}
+          onDeepScanAlbums={handleDeepScanAlbums}
         />
 
         {/* Changelog Popup ("Was ist neu in Lydra?") */}
