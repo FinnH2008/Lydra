@@ -117,12 +117,12 @@ export function NewMusicInboxCard({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
           <button
             type="button"
             onClick={() => onToggleInbox(!enabled)}
             title={enabled ? 'Automatische Überwachung pausieren' : 'Automatische Überwachung aktivieren'}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[42px] sm:min-h-[38px] rounded-xl border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               enabled
                 ? 'bg-emerald-400/10 border-emerald-400/35 text-emerald-300 hover:bg-emerald-400/18'
                 : 'bg-studio-bg border-studio-border text-slate-300 hover:bg-studio-elevated'
@@ -136,7 +136,7 @@ export function NewMusicInboxCard({
             type="button"
             onClick={onTriggerInboxProcess}
             disabled={processing}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-studio-elevated border border-studio-border hover:border-sky-400/50 text-xs font-medium text-slate-100 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[42px] sm:min-h-[38px] rounded-xl bg-studio-elevated border border-studio-border hover:border-sky-400/50 text-xs font-medium text-slate-100 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
           >
             <RefreshCw className={`h-3.5 w-3.5 text-sky-400 ${processing ? 'animate-spin' : ''}`} />
             <span>Jetzt prüfen</span>

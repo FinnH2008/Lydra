@@ -114,12 +114,12 @@ export function ReviewBatchPanel({
           </div>
         </button>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
           <button
             type="button"
             disabled={queueBusy}
             onClick={() => onRescanReview({ useAudioId: false })}
-            className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-400 text-slate-950 text-xs font-semibold hover:bg-sky-300 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+            className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-400 text-slate-950 text-xs font-semibold hover:bg-sky-300 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${queueBusy ? 'animate-spin' : ''}`} />
             <span>Nur Review neu scannen ({reviewTracks.length})</span>
@@ -130,7 +130,7 @@ export function ReviewBatchPanel({
               type="button"
               disabled={queueBusy}
               onClick={() => onRescanReview({ useAudioId: true })}
-              className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-sky-400/40 bg-sky-400/10 text-sky-200 text-xs font-medium hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+              className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-sky-400/40 bg-sky-400/10 text-sky-200 text-xs font-medium hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
             >
               <AudioWaveform className="h-3.5 w-3.5 shrink-0" />
               <span>Mit Audio-ID</span>
@@ -189,21 +189,21 @@ export function ReviewBatchPanel({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5 w-full md:w-auto shrink-0">
                 <button
                   type="button"
                   disabled={queueBusy}
                   onClick={() => onRescanReview({ trackIds: group.trackIds, useAudioId: false })}
-                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-400/35 bg-sky-400/10 text-sky-200 text-xs font-medium hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+                  className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-sky-400/35 bg-sky-400/10 text-sky-200 text-[11px] sm:text-xs font-medium hover:bg-sky-400/20 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
                 >
                   <RefreshCw className="h-3 w-3 shrink-0" />
-                  <span>Neu scannen</span>
+                  <span>Scannen</span>
                 </button>
                 <button
                   type="button"
                   disabled={queueBusy}
                   onClick={() => onBatchAssign(group.trackIds, 'album_track')}
-                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-400/35 bg-emerald-400/10 text-emerald-200 text-xs font-medium hover:bg-emerald-400/20 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+                  className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-emerald-400/35 bg-emerald-400/10 text-emerald-200 text-[11px] sm:text-xs font-medium hover:bg-emerald-400/20 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
                 >
                   <CheckCircle2 className="h-3 w-3 shrink-0" />
                   <span>Als Album</span>
@@ -212,10 +212,10 @@ export function ReviewBatchPanel({
                   type="button"
                   disabled={queueBusy}
                   onClick={() => onBatchAssign(group.trackIds, 'dj_remix')}
-                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-studio-border bg-studio-bg text-slate-300 text-xs font-medium hover:border-sky-400/50 hover:text-slate-100 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
+                  className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-studio-border bg-studio-bg text-slate-300 text-[11px] sm:text-xs font-medium hover:border-sky-400/50 hover:text-slate-100 disabled:opacity-50 whitespace-nowrap transition-colors cursor-pointer"
                 >
                   <Sliders className="h-3 w-3 shrink-0" />
-                  <span>Als DJ-Remix</span>
+                  <span>DJ-Remix</span>
                 </button>
               </div>
             </div>

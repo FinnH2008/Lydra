@@ -34,8 +34,8 @@ export function TopBar({
   onOpenMobileMenu,
 }: TopBarProps) {
   return (
-    <header className="sticky top-0 z-30 h-14 lg:h-16 bg-studio-bg/90 backdrop-blur-md border-b border-studio-border px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-4 lg:gap-8">
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+    <header className="sticky top-0 z-30 h-14 lg:h-16 bg-studio-bg/90 backdrop-blur-md border-b border-studio-border px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
+      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -60,7 +60,7 @@ export function TopBar({
       </div>
 
       {/* Changelog + Theme Switcher + Single primary contextual CTA */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button
           type="button"
           onClick={onOpenChangelog}
@@ -83,7 +83,7 @@ export function TopBar({
           onClick={onTriggerPrimaryAction}
           disabled={!nextAction.enabled}
           title={nextAction.blockReason ?? undefined}
-          className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[40px] rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 max-w-[195px] sm:max-w-none ${
+          className={`inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[40px] rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 max-w-[148px] sm:max-w-none ${
             nextAction.enabled
               ? nextAction.mode === 'rerun'
                 ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300 cursor-pointer'

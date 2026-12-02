@@ -1114,7 +1114,7 @@ export function CompactWizardView({
                         <button
                           type="button"
                           onClick={() => onRescanReviewOnly({ useAudioId: false })}
-                          className="inline-flex items-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-sky-400/15 border border-sky-400/45 text-sky-200 font-semibold text-sm hover:bg-sky-400/25 transition-colors cursor-pointer whitespace-nowrap"
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[46px] rounded-xl bg-sky-400/15 border border-sky-400/45 text-sky-200 font-semibold text-sm hover:bg-sky-400/25 transition-colors cursor-pointer whitespace-nowrap"
                         >
                           <RefreshCw className="h-4 w-4" />
                           <span>Nur Review neu scannen ({totalReviewCount})</span>
@@ -1465,25 +1465,25 @@ export function CompactWizardView({
             {currentStep === 'review' && (
               <div className="space-y-5">
                 {/* Segmented Triage Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
                   <div
                     role="tablist"
                     aria-label="Prüf-Bereiche"
-                    className="inline-flex items-center gap-1 p-1 rounded-xl bg-studio-sidebar border border-studio-border"
+                    className="flex sm:inline-flex items-center gap-1 p-1 rounded-xl bg-studio-sidebar border border-studio-border w-full sm:w-auto overflow-x-auto no-scrollbar"
                   >
                     <button
                       type="button"
                       role="tab"
                       aria-selected={reviewTab === 'artists'}
                       onClick={() => setReviewTab('artists')}
-                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                      className={`flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-2 min-h-[40px] sm:min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 sm:gap-2 ${
                         reviewTab === 'artists'
                           ? 'bg-studio-elevated text-slate-50'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      <Users className="h-4 w-4 text-sky-400" />
-                      <span>Künstler-Check</span>
+                      <Users className="h-4 w-4 text-sky-400 shrink-0" />
+                      <span>Künstler</span>
                       <span className="font-mono text-xs tabular-nums text-amber-400">
                         {report.openArtistConflictCount}
                       </span>
@@ -1494,13 +1494,13 @@ export function CompactWizardView({
                       role="tab"
                       aria-selected={reviewTab === 'duplicates'}
                       onClick={() => setReviewTab('duplicates')}
-                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                      className={`flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-2 min-h-[40px] sm:min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 sm:gap-2 ${
                         reviewTab === 'duplicates'
                           ? 'bg-studio-elevated text-slate-50'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      <Copy className="h-4 w-4 text-sky-400" />
+                      <Copy className="h-4 w-4 text-sky-400 shrink-0" />
                       <span>Duplikate</span>
                       <span className="font-mono text-xs tabular-nums text-slate-300">
                         {actionableDuplicates.length}
@@ -1512,13 +1512,13 @@ export function CompactWizardView({
                       role="tab"
                       aria-selected={reviewTab === 'review'}
                       onClick={() => setReviewTab('review')}
-                      className={`px-3.5 py-2 min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                      className={`flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-2 min-h-[40px] sm:min-h-[38px] rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 sm:gap-2 ${
                         reviewTab === 'review'
                           ? 'bg-studio-elevated text-slate-50'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      <AlertTriangle className="h-4 w-4 text-amber-400" />
+                      <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
                       <span>Review</span>
                       <span className="font-mono text-xs tabular-nums text-slate-300">
                         {reviewTracks.length}
@@ -1527,12 +1527,12 @@ export function CompactWizardView({
                   </div>
 
                   {/* Quick Batch Action for Active Tab */}
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     {reviewTab === 'artists' && report.openArtistConflictCount > 0 && (
                       <button
                         type="button"
                         onClick={onResolveAllFuzzy}
-                        className="px-4 py-2 min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap"
+                        className="flex-1 sm:flex-none px-4 py-2 min-h-[42px] sm:min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap"
                       >
                         Alle Künstlervorschläge bestätigen
                       </button>
@@ -1543,14 +1543,14 @@ export function CompactWizardView({
                         <button
                           type="button"
                           onClick={onConfirmAllDuplicateRecommendations}
-                          className="px-4 py-2 min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap"
+                          className="flex-1 sm:flex-none px-4 py-2 min-h-[42px] sm:min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap"
                         >
                           Empfehlungen übernehmen
                         </button>
                         <button
                           type="button"
                           onClick={onKeepAllDuplicates}
-                          className="px-3.5 py-2 min-h-[40px] rounded-xl bg-studio-elevated border border-studio-border-strong text-slate-200 font-medium text-xs sm:text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap"
+                          className="flex-1 sm:flex-none px-3.5 py-2 min-h-[42px] sm:min-h-[40px] rounded-xl bg-studio-elevated border border-studio-border-strong text-slate-200 font-medium text-xs sm:text-sm hover:bg-studio-hover transition-colors cursor-pointer whitespace-nowrap"
                         >
                           Alle behalten
                         </button>
@@ -1563,7 +1563,7 @@ export function CompactWizardView({
                           type="button"
                           disabled={queueBusy}
                           onClick={() => onRescanReviewOnly({ useAudioId: false })}
-                          className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[42px] sm:min-h-[40px] rounded-xl bg-sky-400 text-slate-950 font-semibold text-xs sm:text-sm hover:bg-sky-300 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                         >
                           <RefreshCw className={`h-4 w-4 ${queueBusy ? 'animate-spin' : ''}`} />
                           <span>Nur Review neu scannen ({reviewTracks.length})</span>
@@ -1573,7 +1573,7 @@ export function CompactWizardView({
                             type="button"
                             disabled={queueBusy}
                             onClick={() => onRetagWithAudioId({ scope: 'review' })}
-                            className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-xl bg-studio-elevated border border-sky-400/40 text-sky-200 font-medium text-xs sm:text-sm hover:bg-studio-hover transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[42px] sm:min-h-[40px] rounded-xl bg-studio-elevated border border-sky-400/40 text-sky-200 font-medium text-xs sm:text-sm hover:bg-studio-hover transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           >
                             <AudioWaveform className="h-4 w-4" />
                             <span>Mit Musik-ID prüfen</span>
