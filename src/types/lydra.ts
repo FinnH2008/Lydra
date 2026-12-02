@@ -298,6 +298,37 @@ export interface PipelineConfig {
   moveCompanionFiles: boolean;
   cleanupEmptyDirs: boolean;
   writeRollbackJournal: boolean;
+
+  // Drop-Folder "New Musik" Auto-Import
+  newMusicDirName?: string;
+  newMusicAutoImport?: boolean;
+  newMusicPollIntervalSec?: number;
+}
+
+export interface InboxImportItem {
+  fileName: string;
+  artist: string;
+  title: string;
+  classification: 'album_track' | 'dj_remix' | 'duplicate' | 'review';
+  targetPath: string;
+  reason?: string;
+  timestampIso: string;
+}
+
+export interface InboxStatus {
+  enabled: boolean;
+  folderName: string;
+  folderPath: string;
+  exists: boolean;
+  watching: boolean;
+  processing: boolean;
+  pendingCount: number;
+  pollIntervalSec: number;
+  lastCheckIso: string | null;
+  lastImportIso: string | null;
+  totalImportedCount: number;
+  recentImports: InboxImportItem[];
+  lastError: string | null;
 }
 
 export type JournalEntryStatus = 'pending' | 'planned' | 'done' | 'failed' | 'rolled_back';
@@ -439,4 +470,8 @@ export const DEFAULT_CONFIG: PipelineConfig = {
   moveCompanionFiles: true,
   cleanupEmptyDirs: true,
   writeRollbackJournal: true,
+
+  newMusicDirName: 'New Musik',
+  newMusicAutoImport: true,
+  newMusicPollIntervalSec: 10,
 };

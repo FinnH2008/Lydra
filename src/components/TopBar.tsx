@@ -1,4 +1,5 @@
-import { Menu, Play, RefreshCw } from 'lucide-react';
+import { Menu, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { APP_VERSION } from '../engine/changelog';
 import { NextModeAction } from '../engine/classifierAndPlanner';
 import { ThemePreference } from '../engine/theme';
 import { NavSectionId } from './Sidebar';
@@ -9,6 +10,7 @@ interface TopBarProps {
   nextAction: NextModeAction;
   themePreference: ThemePreference;
   onChangeTheme: (next: ThemePreference) => void;
+  onOpenChangelog: () => void;
   onTriggerPrimaryAction: () => void;
   onOpenMobileMenu: () => void;
 }
@@ -27,6 +29,7 @@ export function TopBar({
   nextAction,
   themePreference,
   onChangeTheme,
+  onOpenChangelog,
   onTriggerPrimaryAction,
   onOpenMobileMenu,
 }: TopBarProps) {
@@ -56,8 +59,19 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Theme Switcher + Single primary contextual CTA */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      {/* Changelog + Theme Switcher + Single primary contextual CTA */}
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenChangelog}
+          title="Was ist neu in Lydra? (Changelog öffnen)"
+          aria-label={`Changelog v${APP_VERSION} öffnen`}
+          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-xl bg-studio-surface border border-studio-border text-xs font-medium text-slate-300 hover:text-slate-50 hover:bg-studio-elevated hover:border-sky-400/45 transition-colors cursor-pointer shrink-0"
+        >
+          <Sparkles className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+          <span className="hidden md:inline font-mono text-[11px]">v{APP_VERSION}</span>
+        </button>
+
         <ThemeSwitcherButton
           preference={themePreference}
           onChangeTheme={onChangeTheme}

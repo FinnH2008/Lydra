@@ -106,6 +106,20 @@ class LydraBackendTestCase(unittest.TestCase):
         lydra_app.active_task = None
         lydra_app.queue_state = lydra_app.QueueStatus()
         lydra_app.pause_event.set()
+        lydra_app._inbox_seen_files.clear()
+        lydra_app.inbox_runtime_state.update(
+            {
+                "enabled": True,
+                "watching": False,
+                "processing": False,
+                "pendingCount": 0,
+                "lastCheckIso": None,
+                "lastImportIso": None,
+                "totalImportedCount": 0,
+                "recentImports": [],
+                "lastError": None,
+            }
+        )
         lydra_app.init_cache_db()
 
     def tearDown(self) -> None:
@@ -113,6 +127,7 @@ class LydraBackendTestCase(unittest.TestCase):
             setattr(lydra_app, k, v)
         lydra_app.queue_state = lydra_app.QueueStatus()
         lydra_app.pause_event.set()
+        lydra_app._inbox_seen_files.clear()
         self._tmp.cleanup()
 
     # 1. Path Traversal Protection
@@ -770,6 +785,113 @@ class LydraBackendTestCase(unittest.TestCase):
         # Studio-tempo synced LRC MUST NOT be applied as synced onto slowed audio (plain only)
         self.assertEqual(updated["lyrics"].get("status"), "plain")
         self.assertEqual(updated["lyrics"].get("syncedLrc"), "")
+
+    # 12. Drop-Folder "New Musik" Auto-Scan, Auto-Tag, Auto-Sort & Folder Protection
+    def test_new_music_inbox_auto_creates_scans_tags_sorts_and_preserves_folder(self) -> None:
+        inbox_dir = lydra_app.ensure_new_music_dir()
+        self.assertTrue(inbox_dir.exists())
+        self.assertEqual(inbox_dir.name, "New Musik")
+
+        # 1) Studio FLAC inside dropped album folder + companion cover.jpg
+        flac_in = inbox_dir / "DroppedAlbum" / "01.flac"
+        _make_minimal_flac(flac_in, title="Get Lucky", artist="Daft Punk")
+        (inbox_dir / "DroppedAlbum" / "cover.jpg").write_bytes(b"JPG_COVER_BYTES")
+
+        # 2) Slowed + Reverb edit (must be protected and routed to DJ-Remixes/)
+        slowed_in = inbox_dir / "Blinding Lights (Slowed + Reverb).mp3"
+        _make_minimal_mp3(slowed_in, title="Blinding Lights (Slowed + Reverb)", artist="The Weeknd")
+
+        # 3) Unmatched loose MP3 (must land in _Review/Lossy/)
+        unknown_in = inbox_dir / "mystery_cut.mp3"
+        _make_minimal_mp3(unknown_in, title="Mystery Cut", artist="Unknown Artist")
+
+        async def fake_lookup(track: dict, cfg: dict, force_refresh: bool = False, use_audio_id: bool = False):
+            upd = dict(track)
+            if track.get("title") == "Get Lucky":
+                upd["acoustidConfidence"] = 0.96
+                upd["mbRecordingId"] = "mb-rec-get-lucky"
+                upd["matchedRelease"] = {
+                    "releaseId": "mb-rel-ram",
+                    "title": "Random Access Memories",
+                    "albumArtist": "Daft Punk",
+                    "year": "2013",
+                    "country": "XW",
+                    "format": "Digital Media",
+                    "trackCount": 13,
+                    "isCompilation": False,
+                    "isRemixAlbum": False,
+                    "matchScore": 0.96,
+                    "tracklist": [{"position": 8, "title": "Get Lucky", "durationSec": 369}],
+                }
+                upd["sourceCandidates"] = [
+                    {
+                        "provider": "musicbrainz",
+                        "artist": "Daft Punk",
+                        "albumArtist": "Daft Punk",
+                        "title": "Get Lucky",
+                        "album": "Random Access Memories",
+                        "year": "2013",
+                        "confidence": 0.96,
+                    }
+                ]
+                upd["lyrics"] = {
+                    "status": "synced",
+                    "source": "LRCLIB",
+                    "syncedLrc": "[00:10.00] Like the legend of the phoenix",
+                    "plainText": "Like the legend of the phoenix",
+                }
+            return upd, False, None
+
+        with mock.patch.object(lydra_app, "lookup_track_metadata", side_effect=fake_lookup):
+            res = asyncio.run(lydra_app.process_new_music_inbox(force_settle=True))
+
+        self.assertEqual(res["processed"], 3)
+
+        # Studio FLAC sorted into Lossless/ with synced lyrics, .lrc sidecar & moved cover.jpg
+        expected_flac = (
+            self.music_dir / "Lossless" / "Daft Punk" / "2013 - Random Access Memories" / "08 - Get Lucky.flac"
+        )
+        self.assertTrue(expected_flac.exists(), f"Missing sorted FLAC: {expected_flac}")
+        self.assertTrue(expected_flac.with_suffix(".lrc").exists())
+        self.assertTrue((expected_flac.parent / "cover.jpg").exists())
+        fl = FLAC(str(expected_flac))
+        self.assertIn("Like the legend of the phoenix", fl["SYNCEDLYRICS"][0])
+
+        # Slowed + Reverb protected in DJ-Remixes/
+        expected_slowed = (
+            self.music_dir / "DJ-Remixes" / "The Weeknd" / "Blinding Lights (Slowed + Reverb).mp3"
+        )
+        self.assertTrue(expected_slowed.exists(), f"Missing sorted Slowed MP3: {expected_slowed}")
+
+        # Unmatched loose track routed safely to _Review/Lossy/
+        expected_review = self.music_dir / "_Review" / "Lossy" / "mystery_cut.mp3"
+        self.assertTrue(expected_review.exists(), f"Missing review MP3: {expected_review}")
+
+        # Dropped empty subfolder removed, but "New Musik" itself MUST survive even cleanup!
+        self.assertFalse((inbox_dir / "DroppedAlbum").exists())
+        self.assertTrue(inbox_dir.exists())
+        lydra_app.cleanup_residual_source_dirs(allowed_orphan_dirs=set())
+        self.assertTrue(inbox_dir.exists())
+
+        # Persisted state & rollback journal updated
+        persisted = lydra_app.load_persisted_state()
+        assert persisted is not None
+        self.assertEqual(len(persisted["tracks"]), 3)
+        journal = lydra_app.load_journal()
+        self.assertGreaterEqual(len(journal["entries"]), 5)
+
+        # API endpoints /api/inbox/status & /api/inbox/toggle work via TestClient
+        with TestClient(lydra_app.app) as client:
+            r_status = client.get("/api/inbox/status")
+            self.assertEqual(r_status.status_code, 200)
+            body = r_status.json()
+            self.assertEqual(body["folderName"], "New Musik")
+            self.assertEqual(body["totalImportedCount"], 3)
+            self.assertEqual(len(body["recentImports"]), 3)
+
+            r_toggle = client.post("/api/inbox/toggle", json={"enabled": False})
+            self.assertEqual(r_toggle.status_code, 200)
+            self.assertFalse(r_toggle.json()["enabled"])
 
 
 if __name__ == "__main__":

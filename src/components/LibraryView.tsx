@@ -30,11 +30,13 @@ import {
   BackgroundQueueState,
   CompanionFile,
   EvaluatedTrackPlan,
+  InboxStatus,
   LeftoverFile,
   PipelineConfig,
   RollbackJournal,
   SqliteCacheState,
 } from '../types/lydra';
+import { NewMusicInboxCard } from './NewMusicInboxCard';
 import { NavSectionId } from './Sidebar';
 
 export type LibraryFilterId =
@@ -66,6 +68,8 @@ interface LibraryViewProps {
   backendUrl: string;
   backendChecking: boolean;
   musicDirExists: boolean | null;
+  inboxStatus: InboxStatus | null;
+  inboxBusy: boolean;
   importingFiles: boolean;
   importProgressLabel: string;
   activeSourceLabel: string | null;
@@ -74,6 +78,8 @@ interface LibraryViewProps {
   onBackendUrlChange: (url: string) => void;
   onCheckBackend: () => void;
   onStartBackendScan: () => void;
+  onToggleInbox: (enabled: boolean) => void;
+  onTriggerInboxProcess: () => void;
   onImportLocalFiles: (files: FileList) => void;
   onClearLoadedLibrary: () => void;
   onSearchChange: (q: string) => void;
@@ -141,6 +147,8 @@ export function LibraryView({
   backendUrl,
   backendChecking,
   musicDirExists,
+  inboxStatus,
+  inboxBusy,
   importingFiles,
   importProgressLabel,
   activeSourceLabel,
@@ -149,6 +157,8 @@ export function LibraryView({
   onBackendUrlChange,
   onCheckBackend,
   onStartBackendScan,
+  onToggleInbox,
+  onTriggerInboxProcess,
   onImportLocalFiles,
   onClearLoadedLibrary,
   onSearchChange,
@@ -679,6 +689,16 @@ export function LibraryView({
           )}
           </section>
         ))}
+
+      {/* 2b. Drop-Ordner "New Musik" Auto-Import Status */}
+      {backendConnected && (
+        <NewMusicInboxCard
+          inboxStatus={inboxStatus}
+          inboxBusy={inboxBusy}
+          onToggleInbox={onToggleInbox}
+          onTriggerInboxProcess={onTriggerInboxProcess}
+        />
+      )}
 
       {/* 3. Empty State OR Unified Overview + Unified Toolbar + Clean Track List */}
       {tracks.length === 0 ? (

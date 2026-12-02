@@ -1,5 +1,6 @@
-import { ArrowRight, Check, Disc3, LayoutDashboard, Wand2 } from 'lucide-react';
+import { ArrowRight, Check, Disc3, LayoutDashboard, Sparkles, Wand2 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { APP_VERSION } from '../engine/changelog';
 import { ThemePreference } from '../engine/theme';
 import { ThemeSwitcherButton } from './ThemeSwitcherButton';
 
@@ -11,6 +12,7 @@ interface ViewSelectorScreenProps {
   activeSourceLabel: string | null;
   themePreference: ThemePreference;
   onChangeTheme: (next: ThemePreference) => void;
+  onOpenChangelog: () => void;
 }
 
 const EASE_STUDIO = [0.16, 1, 0.3, 1] as const;
@@ -23,6 +25,7 @@ export function ViewSelectorScreen({
   activeSourceLabel,
   themePreference,
   onChangeTheme,
+  onOpenChangelog,
 }: ViewSelectorScreenProps) {
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-studio-bg text-slate-100 flex flex-col justify-between">
@@ -68,13 +71,22 @@ export function ViewSelectorScreen({
           initial={{ opacity: 0, y: -10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, delay: 0.06, ease: EASE_STUDIO }}
-          className="flex items-center gap-3"
+          className="flex items-center gap-2.5"
         >
-          <div className="text-xs text-slate-400 hidden md:flex items-center gap-2">
+          <div className="text-xs text-slate-400 hidden lg:flex items-center gap-2 mr-1">
             <span>Hi-Fi Musikarchiv-Manager</span>
             <span aria-hidden="true">·</span>
             <span>Jederzeit wechselbar</span>
           </div>
+          <button
+            type="button"
+            onClick={onOpenChangelog}
+            title="Was ist neu in Lydra? (Changelog öffnen)"
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl bg-studio-surface border border-studio-border text-xs font-medium text-slate-200 hover:bg-studio-elevated hover:border-sky-400/45 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+            <span>Neu · v{APP_VERSION}</span>
+          </button>
           <ThemeSwitcherButton
             preference={themePreference}
             onChangeTheme={onChangeTheme}

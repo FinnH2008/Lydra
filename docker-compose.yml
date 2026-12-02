@@ -17,6 +17,11 @@ services:
       # --- Autostart (false = Web-UI startet sofort mit wenig RAM; true = Scan/Analyse direkt beim Booten) ---
       AUTO_ANALYZE_ON_START: "${AUTO_ANALYZE_ON_START:-false}"
 
+      # --- Drop-Ordner fuer neue Musik (Dateien einfach hineinziehen -> automatischer Scan, Tagging & Sortierung) ---
+      NEW_MUSIC_DIR_NAME: "${NEW_MUSIC_DIR_NAME:-New Musik}"
+      NEW_MUSIC_AUTO_IMPORT: "${NEW_MUSIC_AUTO_IMPORT:-true}"
+      NEW_MUSIC_POLL_INTERVAL: "${NEW_MUSIC_POLL_INTERVAL:-10}"
+
       # --- API-Keys & Kontakt (alle optional; MusicBrainz + LRCLIB + Cover Art laufen ohne Key) ---
       ACOUSTID_API_KEY: "${ACOUSTID_API_KEY:-}"
       DISCOGS_TOKEN: "${DISCOGS_TOKEN:-}"

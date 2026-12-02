@@ -2,6 +2,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArtistDedupeView } from './components/ArtistDedupeView';
 import { BackupConfirmModal } from './components/BackupConfirmModal';
+import { ChangelogModal } from './components/ChangelogModal';
 import { CompactWizardView } from './components/CompactWizardView';
 import { DockerExportView } from './components/DockerExportView';
 import { DuplicatesView } from './components/DuplicatesView';
@@ -14,11 +15,18 @@ import { TrackInspectorDrawer } from './components/TrackInspectorDrawer';
 import { ViewSelectorScreen } from './components/ViewSelectorScreen';
 import {
   fetchBackendHealth,
+  fetchBackendInboxStatus,
   fetchBackendQueue,
   fetchBackendState,
   fetchBackendTrackDetail,
+  normalizeBackendInbox,
   postBackendAction,
 } from './engine/apiClient';
+import {
+  loadSeenChangelogVersion,
+  markChangelogVersionSeen,
+  shouldShowChangelogPopup,
+} from './engine/changelog';
 import { ArtistResolutionOverrides } from './engine/artistDedupe';
 import {
   computeNextModeAction,
@@ -48,6 +56,7 @@ import {
   CompanionFile,
   DEFAULT_CONFIG,
   DuplicateDecision,
+  InboxStatus,
   LeftoverFile,
   ManualAssignment,
   PipelineConfig,
@@ -115,6 +124,8 @@ export default function App() {
   const [backendConnected, setBackendConnected] = useState(false);
   const [backendChecking, setBackendChecking] = useState(false);
   const [musicDirExists, setMusicDirExists] = useState<boolean | null>(null);
+  const [inboxStatus, setInboxStatus] = useState<InboxStatus | null>(null);
+  const [inboxBusy, setInboxBusy] = useState(false);
   const [importingFiles, setImportingFiles] = useState(false);
   const [importProgressLabel, setImportProgressLabel] = useState('');
   const [activeSourceLabel, setActiveSourceLabel] = useState<string | null>(null);
@@ -196,14 +207,23 @@ export default function App() {
   const [activeFilter, setActiveFilter] = useState<LibraryFilterId>('all');
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState<boolean>(() =>
+    shouldShowChangelogPopup(loadSeenChangelogVersion())
+  );
   const [pendingModeAfterBackup, setPendingModeAfterBackup] = useState<'tag' | 'rerun' | null>(
     null
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const handleCloseChangelog = useCallback(() => {
+    markChangelogVersionSeen();
+    setChangelogOpen(false);
+  }, []);
+
   const pauseRef = useRef(false);
   const abortRunRef = useRef(false);
   const coverObjectUrlsRef = useRef<string[]>([]);
+  const lastInboxImportedCountRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -244,6 +264,7 @@ export default function App() {
         if (!health) {
           setBackendConnected(false);
           setMusicDirExists(null);
+          setInboxStatus(null);
           if (!silent) {
             showToast(
               'Kein Lydra FastAPI-Backend erreichbar. Nutze den lokalen Ordner-Scan oder starte den Docker-Container.'
@@ -254,6 +275,10 @@ export default function App() {
 
         setBackendConnected(true);
         setMusicDirExists(health.music_dir_exists ?? null);
+        if (health.inbox) {
+          setInboxStatus(health.inbox);
+          lastInboxImportedCountRef.current = health.inbox.totalImportedCount;
+        }
         if (targetUrl.trim() && typeof window !== 'undefined') {
           try {
             window.localStorage.setItem('lydra:backendUrl', targetUrl.trim());
@@ -293,6 +318,10 @@ export default function App() {
           if (state.queue) {
             setQueue(state.queue);
           }
+          if (state.inbox) {
+            setInboxStatus(state.inbox);
+            lastInboxImportedCountRef.current = state.inbox.totalImportedCount;
+          }
           const qDone = state.queue?.status === 'completed';
           const qMode = state.queue?.activeMode;
           setMode1Completed(
@@ -326,6 +355,90 @@ export default function App() {
     },
     [revokeCoverUrls, showToast]
   );
+
+  // Live background sync for "New Musik" auto-import drop-folder
+  useEffect(() => {
+    if (!backendConnected) return;
+    let cancelled = false;
+    const pollMs = Math.max(8000, (inboxStatus?.pollIntervalSec ?? 10) * 1000);
+    const timer = window.setInterval(() => {
+      void (async () => {
+        const next = await fetchBackendInboxStatus(backendUrl);
+        if (!next || cancelled) return;
+        setInboxStatus(next);
+        if (next.totalImportedCount > lastInboxImportedCountRef.current) {
+          const diff = next.totalImportedCount - lastInboxImportedCountRef.current;
+          lastInboxImportedCountRef.current = next.totalImportedCount;
+          showToast(
+            `${diff} ${diff === 1 ? 'neuer Track' : 'neue Tracks'} aus ${next.folderName}/ automatisch einsortiert.`
+          );
+          void checkAndLoadBackend(backendUrl, true);
+        }
+      })();
+    }, pollMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [backendConnected, backendUrl, inboxStatus?.pollIntervalSec, checkAndLoadBackend, showToast]);
+
+  const handleToggleInbox = useCallback(
+    async (enabled: boolean) => {
+      if (!backendConnected) return;
+      const res = await postBackendAction<InboxStatus>(backendUrl, '/api/inbox/toggle', {
+        enabled,
+      });
+      if (res.ok) {
+        const norm = normalizeBackendInbox(res.data);
+        if (norm) setInboxStatus(norm);
+        setConfig((prev) => ({ ...prev, newMusicAutoImport: enabled }));
+        showToast(
+          enabled
+            ? `Auto-Import für ${norm?.folderName ?? 'New Musik'}/ aktiviert.`
+            : `Auto-Import für ${norm?.folderName ?? 'New Musik'}/ pausiert.`
+        );
+      } else {
+        showToast(`Konnte Auto-Import nicht umschalten: ${res.error}`);
+      }
+    },
+    [backendConnected, backendUrl, showToast]
+  );
+
+  const handleTriggerInboxProcess = useCallback(async () => {
+    if (!backendConnected || inboxBusy) return;
+    setInboxBusy(true);
+    try {
+      const res = await postBackendAction<{
+        processed?: number;
+        settling?: number;
+        skipped?: boolean;
+        reason?: string;
+        inbox?: InboxStatus;
+      }>(backendUrl, '/api/inbox/process', { forceSettle: true, config });
+      if (!res.ok) {
+        showToast(`Prüfung fehlgeschlagen: ${res.error}`);
+        return;
+      }
+      const norm = normalizeBackendInbox(res.data.inbox);
+      if (norm) {
+        setInboxStatus(norm);
+        lastInboxImportedCountRef.current = norm.totalImportedCount;
+      }
+      const processed = Number(res.data.processed) || 0;
+      if (res.data.skipped) {
+        showToast(res.data.reason || 'Import läuft bereits.');
+      } else if (processed > 0) {
+        showToast(
+          `${processed} ${processed === 1 ? 'neuer Track' : 'neue Tracks'} aus ${norm?.folderName ?? 'New Musik'}/ erkannt, getaggt & einsortiert.`
+        );
+        void checkAndLoadBackend(backendUrl, true);
+      } else {
+        showToast(`Keine neuen Dateien in ${norm?.folderName ?? 'New Musik'}/ gefunden.`);
+      }
+    } finally {
+      setInboxBusy(false);
+    }
+  }, [backendConnected, backendUrl, config, inboxBusy, checkAndLoadBackend, showToast]);
 
   useEffect(() => {
     const savedBackendUrl =
@@ -1525,6 +1638,7 @@ export default function App() {
                 activeSourceLabel={activeSourceLabel}
                 themePreference={themePreference}
                 onChangeTheme={setThemePreference}
+                onOpenChangelog={() => setChangelogOpen(true)}
               />
             </motion.div>
           )}
@@ -1554,6 +1668,8 @@ export default function App() {
                 backendConnected={backendConnected}
                 backendUrl={backendUrl}
                 backendChecking={backendChecking}
+                inboxStatus={inboxStatus}
+                inboxBusy={inboxBusy}
                 importingFiles={importingFiles}
                 importProgressLabel={importProgressLabel}
                 activeSourceLabel={activeSourceLabel}
@@ -1561,9 +1677,12 @@ export default function App() {
                 pendingReRunCount={pendingReRunTracks.length}
                 themePreference={themePreference}
                 onChangeTheme={setThemePreference}
+                onOpenChangelog={() => setChangelogOpen(true)}
                 onBackendUrlChange={setBackendUrl}
                 onCheckBackend={() => void checkAndLoadBackend(backendUrl, false)}
                 onRescanBackend={() => void handleRescanBackend()}
+                onToggleInbox={(enabled) => void handleToggleInbox(enabled)}
+                onTriggerInboxProcess={() => void handleTriggerInboxProcess()}
                 onImportLocalFiles={(files) => void handleImportLocalFiles(files)}
                 onLoadDemoSample={handleLoadDemoSample}
                 onClearLoadedLibrary={handleClearLoadedLibrary}
@@ -1618,6 +1737,7 @@ export default function App() {
           nextAction={nextModeAction}
           themePreference={themePreference}
           onChangeTheme={setThemePreference}
+          onOpenChangelog={() => setChangelogOpen(true)}
           onTriggerPrimaryAction={() => void handleTriggerPrimaryAction()}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
@@ -1642,6 +1762,8 @@ export default function App() {
               backendUrl={backendUrl}
               backendChecking={backendChecking}
               musicDirExists={musicDirExists}
+              inboxStatus={inboxStatus}
+              inboxBusy={inboxBusy}
               importingFiles={importingFiles}
               importProgressLabel={importProgressLabel}
               activeSourceLabel={activeSourceLabel}
@@ -1650,6 +1772,8 @@ export default function App() {
               onBackendUrlChange={setBackendUrl}
               onCheckBackend={() => void checkAndLoadBackend(backendUrl, false)}
               onStartBackendScan={() => void handleTriggerPrimaryAction()}
+              onToggleInbox={(enabled) => void handleToggleInbox(enabled)}
+              onTriggerInboxProcess={() => void handleTriggerInboxProcess()}
               onImportLocalFiles={(files) => void handleImportLocalFiles(files)}
               onClearLoadedLibrary={handleClearLoadedLibrary}
               onSearchChange={setSearchQuery}
@@ -1754,6 +1878,9 @@ export default function App() {
           }}
           onConfirm={() => void handleConfirmBackupModal()}
         />
+
+        {/* Changelog Popup ("Was ist neu in Lydra?") */}
+        <ChangelogModal open={changelogOpen} onClose={handleCloseChangelog} />
 
         {/* Subtle Toast Notification (positioned cleanly above Wizard dock & mobile nav) */}
         {toastMessage && (

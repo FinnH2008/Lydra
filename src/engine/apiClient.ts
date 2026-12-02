@@ -4,6 +4,7 @@ import {
   AudioTrack,
   BackgroundQueueState,
   CompanionFile,
+  InboxStatus,
   LeftoverFile,
   PipelineConfig,
   RollbackJournal,
@@ -12,6 +13,7 @@ import {
 
 export interface BackendHealthResponse {
   status: string;
+  version?: string;
   music_dir: string;
   music_dir_exists?: boolean;
   essentia_available: boolean;
@@ -22,6 +24,7 @@ export interface BackendHealthResponse {
   wav_embed_media: boolean;
   auto_analyze_on_start?: boolean;
   journal_state: RollbackJournal['state'];
+  inbox?: InboxStatus;
   config?: Partial<PipelineConfig>;
 }
 
@@ -32,6 +35,7 @@ export interface BackendStateResponse {
   journal: RollbackJournal;
   cache: SqliteCacheState;
   queue?: BackgroundQueueState;
+  inbox?: InboxStatus;
   mode1Completed: boolean;
   mode2Completed: boolean;
   mode3Completed: boolean;
@@ -242,6 +246,42 @@ export function normalizeBackendQueue(raw: unknown): BackgroundQueueState {
   };
 }
 
+export function normalizeBackendInbox(raw: unknown): InboxStatus | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const x = raw as Record<string, unknown>;
+  const rawRecent = Array.isArray(x.recentImports) ? x.recentImports : [];
+  return {
+    enabled: x.enabled !== false,
+    folderName: String(x.folderName ?? 'New Musik'),
+    folderPath: String(x.folderPath ?? '/music/New Musik'),
+    exists: Boolean(x.exists),
+    watching: Boolean(x.watching),
+    processing: Boolean(x.processing),
+    pendingCount: Number(x.pendingCount) || 0,
+    pollIntervalSec: Number(x.pollIntervalSec) || 10,
+    lastCheckIso: x.lastCheckIso ? String(x.lastCheckIso) : null,
+    lastImportIso: x.lastImportIso ? String(x.lastImportIso) : null,
+    totalImportedCount: Number(x.totalImportedCount) || 0,
+    recentImports: rawRecent
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        fileName: String(item.fileName ?? ''),
+        artist: String(item.artist ?? ''),
+        title: String(item.title ?? ''),
+        classification:
+          item.classification === 'dj_remix' ||
+          item.classification === 'duplicate' ||
+          item.classification === 'review'
+            ? item.classification
+            : 'album_track',
+        targetPath: String(item.targetPath ?? ''),
+        reason: item.reason ? String(item.reason) : undefined,
+        timestampIso: String(item.timestampIso ?? ''),
+      })),
+    lastError: x.lastError ? String(x.lastError) : null,
+  };
+}
+
 export function normalizeBackendState(raw: unknown): BackendStateResponse | null {
   if (!raw || typeof raw !== 'object') return null;
   const s = raw as Record<string, unknown>;
@@ -282,6 +322,7 @@ export function normalizeBackendState(raw: unknown): BackendStateResponse | null
           : null,
     },
     queue: s.queue ? normalizeBackendQueue(s.queue) : undefined,
+    inbox: normalizeBackendInbox(s.inbox),
     mode1Completed: Boolean(s.mode1Completed),
     mode2Completed: Boolean(s.mode2Completed),
     mode3Completed: Boolean(s.mode3Completed),
@@ -302,7 +343,31 @@ export async function fetchBackendHealth(
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return null;
     const data = (await res.json()) as BackendHealthResponse;
-    return data && data.status === 'ok' ? data : null;
+    if (data && data.status === 'ok') {
+      return {
+        ...data,
+        inbox: normalizeBackendInbox(data.inbox),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchBackendInboxStatus(
+  baseUrl = ''
+): Promise<InboxStatus | null> {
+  try {
+    const res = await fetchWithTimeout(
+      `${normalizeBaseUrl(baseUrl)}/api/inbox/status`,
+      { headers: { Accept: 'application/json' }, cache: 'no-store' },
+      8_000
+    );
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return null;
+    return normalizeBackendInbox(await res.json()) ?? null;
   } catch {
     return null;
   }

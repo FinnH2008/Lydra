@@ -40,7 +40,9 @@ import {
   WIZARD_STEPS,
   WizardStepId,
 } from '../engine/wizardState';
+import { APP_VERSION } from '../engine/changelog';
 import { ThemePreference } from '../engine/theme';
+import { NewMusicInboxCard } from './NewMusicInboxCard';
 import { ThemeSwitcherButton } from './ThemeSwitcherButton';
 import {
   AnalysisReport,
@@ -54,6 +56,7 @@ import {
   DuplicateMatchReason,
   DuplicateTiebreakerReason,
   EvaluatedTrackPlan,
+  InboxStatus,
   PipelineConfig,
   RollbackJournal,
 } from '../types/lydra';
@@ -75,6 +78,8 @@ interface CompactWizardViewProps {
   backendConnected: boolean;
   backendUrl: string;
   backendChecking: boolean;
+  inboxStatus: InboxStatus | null;
+  inboxBusy: boolean;
   importingFiles: boolean;
   importProgressLabel: string;
   activeSourceLabel: string | null;
@@ -82,9 +87,12 @@ interface CompactWizardViewProps {
   pendingReRunCount: number;
   themePreference: ThemePreference;
   onChangeTheme: (next: ThemePreference) => void;
+  onOpenChangelog: () => void;
   onBackendUrlChange: (url: string) => void;
   onCheckBackend: () => void;
   onRescanBackend: () => void;
+  onToggleInbox: (enabled: boolean) => void;
+  onTriggerInboxProcess: () => void;
   onImportLocalFiles: (files: FileList) => void;
   onLoadDemoSample: () => void;
   onClearLoadedLibrary: () => void;
@@ -233,6 +241,8 @@ export function CompactWizardView({
   backendConnected,
   backendUrl,
   backendChecking,
+  inboxStatus,
+  inboxBusy,
   importingFiles,
   importProgressLabel,
   activeSourceLabel,
@@ -240,9 +250,12 @@ export function CompactWizardView({
   pendingReRunCount,
   themePreference,
   onChangeTheme,
+  onOpenChangelog,
   onBackendUrlChange,
   onCheckBackend,
   onRescanBackend,
+  onToggleInbox,
+  onTriggerInboxProcess,
   onImportLocalFiles,
   onLoadDemoSample,
   onClearLoadedLibrary,
@@ -607,8 +620,18 @@ export function CompactWizardView({
             })}
           </nav>
 
-          {/* Right: Theme Switcher & Switch to Advanced */}
+          {/* Right: Changelog, Theme Switcher & Switch to Advanced */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              title="Was ist neu in Lydra? (Changelog öffnen)"
+              aria-label={`Changelog v${APP_VERSION} öffnen`}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-xl bg-studio-surface border border-studio-border text-xs font-medium text-slate-300 hover:text-slate-50 hover:bg-studio-elevated hover:border-sky-400/45 transition-colors cursor-pointer shrink-0"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              <span className="hidden md:inline font-mono text-[11px]">v{APP_VERSION}</span>
+            </button>
             <ThemeSwitcherButton
               preference={themePreference}
               onChangeTheme={onChangeTheme}
@@ -880,6 +903,17 @@ export function CompactWizardView({
                     </div>
                   </div>
                 </div>
+
+                {/* Drop-Ordner "New Musik" Auto-Import */}
+                {backendConnected && (
+                  <NewMusicInboxCard
+                    inboxStatus={inboxStatus}
+                    inboxBusy={inboxBusy}
+                    compact
+                    onToggleInbox={onToggleInbox}
+                    onTriggerInboxProcess={onTriggerInboxProcess}
+                  />
+                )}
 
                 {/* Live Loaded Confirmation Strip */}
                 <AnimatePresence>

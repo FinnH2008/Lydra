@@ -1,0 +1,103 @@
+export const APP_VERSION = '1.4.0';
+export const CHANGELOG_STORAGE_KEY = 'lydra:lastSeenChangelogVersion';
+
+export type ChangelogCategory = 'feature' | 'improvement' | 'fix';
+
+export interface ChangelogItem {
+  category: ChangelogCategory;
+  title: string;
+  description: string;
+}
+
+export interface ChangelogRelease {
+  version: string;
+  date: string;
+  title: string;
+  summary: string;
+  items: ChangelogItem[];
+}
+
+export const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: '1.4.0',
+    date: 'Neu',
+    title: 'Drop-Ordner „New Musik“, Slowed & Reverb-Schutz & Studio-Themes',
+    summary:
+      'Neue Musik einfach in den Ordner „New Musik“ ziehen — Lydra erkennt, taggt und sortiert sie vollautomatisch im Hintergrund.',
+    items: [
+      {
+        category: 'feature',
+        title: 'Automatischer Drop-Ordner „New Musik“',
+        description:
+          'Lydra legt automatisch /music/New Musik an und überwacht ihn im Hintergrund. Hineingezogene Songs und ganze Alben werden nach Abschluss des Kopiervorgangs erkannt, mit Tags, Cover & Lyrics versehen und atomar in Lossless/, Lossy/, DJ-Remixes/ oder _Review/ einsortiert — inkl. Rollback-Journal.',
+      },
+      {
+        category: 'improvement',
+        title: 'Verbesserter Slowed & Reverb-Filter',
+        description:
+          'Bidirektionaler Varianten-Schutz für Slowed + Reverb, Sped Up, Nightcore, Daycore, Chopped & Screwed, 8D Audio und Bass Boosted über MusicBrainz, Discogs, Deezer, AcoustID, ShazamIO und LRCLIB — inkl. eigenem „Slowed / Reverb“-Filter und strikter Duplikat-Isolation.',
+      },
+      {
+        category: 'feature',
+        title: 'Freier Theme-Wechsler & Akzentfarbe',
+        description:
+          'Wechsle jederzeit zwischen 6 Studio-Presets (u. a. Hi-Fi Gold & Studio Hell) oder wähle eine eigene Akzentfarbe direkt in der Kopfzeile.',
+      },
+      {
+        category: 'fix',
+        title: 'Synchronisierte Songtexte auf dem PC',
+        description:
+          'Schreibt jetzt standardmäßig ID3 SYLT (Millisekunden-Timestamps) + USLT, Vorbis SYNCEDLYRICS/LYRICS sowie .lrc-Sidecar-Dateien und nutzt den LRCLIB /api/search-Fallback für maximale Sync-Treffer.',
+      },
+    ],
+  },
+  {
+    version: '1.3.0',
+    date: 'Vorherig',
+    title: 'Stabilität, Audit & Dateisystem-Sicherheit',
+    summary:
+      'Umfassende Härtung der Backend-Pipeline für NAS/SMB-Bibliotheken und große Sammlungen.',
+    items: [
+      {
+        category: 'fix',
+        title: 'Sicheres atomares Umbenennen (Case-Only & SMB)',
+        description:
+          'Saubere Groß-/Kleinschreibungs-Umbenennung über Zwischenschritt auf SMB-/Windows-Shares ohne Datenverlust.',
+      },
+      {
+        category: 'improvement',
+        title: 'Resilientes ShazamIO- & LRCLIB-Caching',
+        description:
+          'Temporäre Netzwerk- oder Serverfehler werden nicht mehr negativ gecacht und können sauber nachgeholt werden.',
+      },
+      {
+        category: 'fix',
+        title: 'Geschützte Fremdordner bei der Bereinigung',
+        description:
+          'Leere-Ordner-Cleanup lässt fremde Ordner (z. B. Playlists/, Covers/) unangetastet und entfernt verwaiste Reste nur aus nachweislich geleerten Quellordnern.',
+      },
+    ],
+  },
+];
+
+export function shouldShowChangelogPopup(seenVersion: string | null): boolean {
+  return seenVersion !== APP_VERSION;
+}
+
+export function loadSeenChangelogVersion(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(CHANGELOG_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function markChangelogVersionSeen(version: string = APP_VERSION): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CHANGELOG_STORAGE_KEY, version);
+  } catch {
+    // ignore storage quota errors
+  }
+}

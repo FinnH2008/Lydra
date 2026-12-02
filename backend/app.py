@@ -157,13 +157,43 @@ MAX_PATH_LENGTH = _env_int("MAX_PATH_LENGTH", 240)
 MOVE_COMPANION_FILES = _env_bool("MOVE_COMPANION_FILES", True)
 CLEANUP_EMPTY_DIRS = _env_bool("CLEANUP_EMPTY_DIRS", True)
 ENABLE_SHAZAMIO = _env_bool("ENABLE_SHAZAMIO", True)
+NEW_MUSIC_DIR_NAME = (
+    os.getenv("NEW_MUSIC_DIR_NAME", "New Musik").strip().strip("/\\") or "New Musik"
+)
+NEW_MUSIC_AUTO_IMPORT = _env_bool("NEW_MUSIC_AUTO_IMPORT", True)
+NEW_MUSIC_POLL_INTERVAL = max(5, _env_int("NEW_MUSIC_POLL_INTERVAL", 10))
+NEW_MUSIC_SETTLE_SECONDS = max(2, _env_int("NEW_MUSIC_SETTLE_SECONDS", 4))
 
 ACOUSTID_API_KEY = os.getenv("ACOUSTID_API_KEY", "").strip()
 DISCOGS_TOKEN = os.getenv("DISCOGS_TOKEN", "").strip()
 MUSICBRAINZ_CONTACT = (
     os.getenv("MUSICBRAINZ_CONTACT", "").strip() or "https://github.com/FinnH2008/Lydra"
 )
-MB_USER_AGENT = f"Lydra/1.0 ({MUSICBRAINZ_CONTACT})"
+MB_USER_AGENT = f"Lydra/1.4 ({MUSICBRAINZ_CONTACT})"
+
+
+def get_new_music_dir() -> Path:
+    """Liefert den sicheren Pfad zum Drop-Ordner (Standard: /music/New Musik)."""
+    safe_name = NEW_MUSIC_DIR_NAME.replace("\\", "/").strip("/")
+    if not safe_name or ".." in safe_name.split("/"):
+        safe_name = "New Musik"
+    candidate = (MUSIC_DIR / safe_name).resolve()
+    try:
+        candidate.relative_to(MUSIC_DIR.resolve())
+        return candidate
+    except ValueError:
+        return (MUSIC_DIR / "New Musik").resolve()
+
+
+def ensure_new_music_dir() -> Path:
+    """Erstellt den Drop-Ordner 'New Musik' automatisch unter MUSIC_DIR, falls MUSIC_DIR existiert."""
+    inbox_dir = get_new_music_dir()
+    if _path_exists_safe(MUSIC_DIR):
+        try:
+            inbox_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"[Lydra] Konnte Drop-Ordner {inbox_dir} nicht anlegen: {exc}", flush=True)
+    return inbox_dir
 
 
 def build_server_config() -> Dict[str, Any]:
@@ -209,6 +239,9 @@ def build_server_config() -> Dict[str, Any]:
         "maxPathLength": MAX_PATH_LENGTH,
         "moveCompanionFiles": MOVE_COMPANION_FILES,
         "cleanupEmptyDirs": CLEANUP_EMPTY_DIRS,
+        "newMusicDirName": NEW_MUSIC_DIR_NAME,
+        "newMusicAutoImport": bool(inbox_runtime_state.get("enabled", NEW_MUSIC_AUTO_IMPORT)),
+        "newMusicPollIntervalSec": NEW_MUSIC_POLL_INTERVAL,
     }
 
 
@@ -252,13 +285,30 @@ COMPANION_EXTS = {
     ".txt",
 }
 
+inbox_watcher_task: Optional[asyncio.Task] = None
+inbox_runtime_state: Dict[str, Any] = {
+    "enabled": NEW_MUSIC_AUTO_IMPORT,
+    "watching": False,
+    "processing": False,
+    "pendingCount": 0,
+    "lastCheckIso": None,
+    "lastImportIso": None,
+    "totalImportedCount": 0,
+    "recentImports": [],
+    "lastError": None,
+}
+_inbox_seen_files: Dict[str, Tuple[int, int, float]] = {}
+_inbox_lock: Optional[asyncio.Lock] = None
+
+
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
-    global active_task
+    global active_task, inbox_watcher_task
     init_cache_db()
+    inbox_dir = ensure_new_music_dir()
     static_ok = (STATIC_DIR / "index.html").is_file()
     print(
-        f"[Lydra] Bereit auf Port 7070 | Web-UI={static_ok} | MUSIC_DIR={MUSIC_DIR} (exists={_path_exists_safe(MUSIC_DIR)}) | AUTO_ANALYZE_ON_START={AUTO_ANALYZE_ON_START}",
+        f"[Lydra] Bereit auf Port 7070 | Web-UI={static_ok} | MUSIC_DIR={MUSIC_DIR} (exists={_path_exists_safe(MUSIC_DIR)}) | NEW_MUSIC={inbox_dir} (auto={inbox_runtime_state['enabled']}) | AUTO_ANALYZE_ON_START={AUTO_ANALYZE_ON_START}",
         flush=True,
     )
     if AUTO_ANALYZE_ON_START:
@@ -270,14 +320,17 @@ async def _app_lifespan(_app: FastAPI):
                 f"[Lydra] Bestehender Stand geladen ({len(persisted.get('tracks') or [])} Tracks).",
                 flush=True,
             )
+    inbox_watcher_task = asyncio.create_task(_inbox_watcher_loop())
     try:
         yield
     finally:
+        if inbox_watcher_task and not inbox_watcher_task.done():
+            inbox_watcher_task.cancel()
         if active_task and not active_task.done():
             active_task.cancel()
 
 
-app = FastAPI(title="Lydra", version="1.3.0", lifespan=_app_lifespan)
+app = FastAPI(title="Lydra", version="1.4.0", lifespan=_app_lifespan)
 
 _default_cors = (
     "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
@@ -1101,6 +1154,117 @@ def inspect_audio_fast(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
                 pass
 
 
+def _build_track_from_audio_file(
+    full_path: Path,
+    rel_path: str,
+    source_dir: str,
+    fname: str,
+    stat: os.stat_result,
+    probed: Dict[str, Any],
+    meta: Dict[str, Any],
+) -> Dict[str, Any]:
+    stable_id = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:12]
+    ext = full_path.suffix.lower()
+    t = meta["tags"]
+    has_cover = bool(meta["has_cover"])
+
+    raw_artist = t.get("artist") or "Unbekannter Kuenstler"
+    raw_album_artist = t.get("albumartist") or t.get("album_artist") or raw_artist
+    raw_title = t.get("title") or full_path.stem
+    raw_album = t.get("album") or ""
+    raw_year = (t.get("date") or t.get("year") or "")[:4]
+    raw_track_num = t.get("tracknumber") or t.get("track") or ""
+    raw_track = raw_track_num.split("/")[0].zfill(2) if raw_track_num else ""
+    raw_genre = t.get("genre") or ""
+    raw_key = t.get("initialkey") or t.get("key") or ""
+    bpm_str = t.get("bpm") or t.get("tbpm") or ""
+    raw_bpm = int(round(float(bpm_str))) if bpm_str.replace(".", "", 1).isdigit() else None
+    is_comp = t.get("compilation", "").lower() in ("1", "true", "yes")
+    mtime_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+
+    return {
+        "id": f"trk-{stable_id}",
+        "sourceRelativePath": rel_path,
+        "sourceDir": source_dir,
+        "fileName": fname,
+        "extension": ext,
+        "codec": probed["codec"],
+        "sizeBytes": stat.st_size,
+        "mtimeIso": mtime_iso,
+        "durationSec": probed["duration_sec"],
+        "bitrateKbps": probed["bitrate_kbps"],
+        "sampleRateHz": probed["sample_rate_hz"],
+        "bitDepth": probed["bit_depth"],
+        "spectralCutoffKhz": None,
+        "spectralWarningOnly": False,
+        "originalTags": {
+            "artist": t.get("artist", ""),
+            "albumArtist": t.get("albumartist") or t.get("album_artist") or "",
+            "title": t.get("title", ""),
+            "album": raw_album,
+            "year": raw_year,
+            "trackNumber": raw_track,
+            "genre": raw_genre,
+            "key": raw_key,
+            "bpm": raw_bpm,
+            "compilation": is_comp,
+        },
+        "albumArtist": raw_album_artist,
+        "artist": raw_artist,
+        "title": raw_title,
+        "album": raw_album,
+        "year": raw_year,
+        "trackNumber": raw_track,
+        "genre": raw_genre,
+        "isrc": t.get("isrc", ""),
+        "compilationFlag": is_comp,
+        "mbRecordingId": t.get("musicbrainz_trackid")
+        or t.get("musicbrainz_recordingid")
+        or None,
+        "mbArtistId": t.get("musicbrainz_artistid") or None,
+        "acoustidId": t.get("acoustid_id") or None,
+        "acoustidConfidence": 0.94
+        if (t.get("musicbrainz_trackid") or t.get("musicbrainz_recordingid"))
+        else 0.0,
+        "activeSource": "musicbrainz",
+        "sourceCandidates": [],
+        "cachedLookup": False,
+        "matchedRelease": None,
+        "availableReleases": [],
+        "inMatchedReleaseTracklist": False,
+        "matchedReleaseTrackPos": int(raw_track) if raw_track.isdigit() else None,
+        "isRemixAlbumTrack": False,
+        "detachedFromAlbum": False,
+        "detachReason": None,
+        "musicalKey": raw_key or "—",
+        "camelotKey": raw_key or "—",
+        "bpm": raw_bpm,
+        "replayGainDb": None,
+        "cover": {
+            "status": "existing" if has_cover else "missing",
+            "source": "Eingebettet" if has_cover else "Keine",
+            "resolution": "Eingebettet" if has_cover else "—",
+            "sizeKb": 0,
+            "embeddedBefore": has_cover,
+            "fallbackGradient": "from-slate-800 to-slate-900",
+        },
+        "lyrics": {
+            "status": "missing",
+            "source": "Keine",
+            "syncedLrc": "",
+            "plainText": "",
+        },
+        "isLooseFile": not raw_album and not source_dir,
+        "manualAssignment": "none",
+        "manualReleaseId": None,
+        "pendingReRunTagAndMove": False,
+        "status": "pending",
+        "taggedAt": None,
+        "movedToPath": None,
+        "skippedInMode2Reason": None,
+    }
+
+
 def scan_music_directory(
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -1111,13 +1275,21 @@ def scan_music_directory(
     if not _path_exists_safe(MUSIC_DIR):
         return tracks, companions, leftovers
 
+    inbox_dir_resolved = get_new_music_dir()
+    skip_inbox = bool(inbox_runtime_state.get("enabled", NEW_MUSIC_AUTO_IMPORT))
+
     # Schritt 1: Schnelle Dateiliste sammeln (ohne Dateien zu oeffnen) fuer exakten Fortschritt
     file_entries: List[Tuple[Path, str]] = []
     for root, dirnames, filenames in os.walk(MUSIC_DIR):
-        dirnames[:] = [
-            d for d in sorted(dirnames) if not d.startswith(".") and d not in IGNORED_DIR_NAMES
-        ]
         root_path = Path(root)
+        next_dirs: List[str] = []
+        for d in sorted(dirnames):
+            if d.startswith(".") or d in IGNORED_DIR_NAMES:
+                continue
+            if skip_inbox and (root_path / d).resolve() == inbox_dir_resolved:
+                continue
+            next_dirs.append(d)
+        dirnames[:] = next_dirs
         for fname in sorted(filenames):
             if fname.startswith("."):
                 continue
@@ -1206,105 +1378,10 @@ def scan_music_directory(
                     }
                 )
             else:
-                t = meta["tags"]
-                has_cover = bool(meta["has_cover"])
-
-                raw_artist = t.get("artist") or "Unbekannter Kuenstler"
-                raw_album_artist = t.get("albumartist") or t.get("album_artist") or raw_artist
-                raw_title = t.get("title") or full_path.stem
-                raw_album = t.get("album") or ""
-                raw_year = (t.get("date") or t.get("year") or "")[:4]
-                raw_track_num = t.get("tracknumber") or t.get("track") or ""
-                raw_track = raw_track_num.split("/")[0].zfill(2) if raw_track_num else ""
-                raw_genre = t.get("genre") or ""
-                raw_key = t.get("initialkey") or t.get("key") or ""
-                bpm_str = t.get("bpm") or t.get("tbpm") or ""
-                raw_bpm = int(round(float(bpm_str))) if bpm_str.replace(".", "", 1).isdigit() else None
-                is_comp = t.get("compilation", "").lower() in ("1", "true", "yes")
-                mtime_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
-
                 tracks.append(
-                    {
-                        "id": f"trk-{stable_id}",
-                        "sourceRelativePath": rel_path,
-                        "sourceDir": source_dir,
-                        "fileName": fname,
-                        "extension": ext,
-                        "codec": probed["codec"],
-                        "sizeBytes": stat.st_size,
-                        "mtimeIso": mtime_iso,
-                        "durationSec": probed["duration_sec"],
-                        "bitrateKbps": probed["bitrate_kbps"],
-                        "sampleRateHz": probed["sample_rate_hz"],
-                        "bitDepth": probed["bit_depth"],
-                        "spectralCutoffKhz": None,
-                        "spectralWarningOnly": False,
-                        "originalTags": {
-                            "artist": t.get("artist", ""),
-                            "albumArtist": t.get("albumartist") or t.get("album_artist") or "",
-                            "title": t.get("title", ""),
-                            "album": raw_album,
-                            "year": raw_year,
-                            "trackNumber": raw_track,
-                            "genre": raw_genre,
-                            "key": raw_key,
-                            "bpm": raw_bpm,
-                            "compilation": is_comp,
-                        },
-                        "albumArtist": raw_album_artist,
-                        "artist": raw_artist,
-                        "title": raw_title,
-                        "album": raw_album,
-                        "year": raw_year,
-                        "trackNumber": raw_track,
-                        "genre": raw_genre,
-                        "isrc": t.get("isrc", ""),
-                        "compilationFlag": is_comp,
-                        "mbRecordingId": t.get("musicbrainz_trackid")
-                        or t.get("musicbrainz_recordingid")
-                        or None,
-                        "mbArtistId": t.get("musicbrainz_artistid") or None,
-                        "acoustidId": t.get("acoustid_id") or None,
-                        "acoustidConfidence": 0.94
-                        if (t.get("musicbrainz_trackid") or t.get("musicbrainz_recordingid"))
-                        else 0.0,
-                        "activeSource": "musicbrainz",
-                        "sourceCandidates": [],
-                        "cachedLookup": False,
-                        "matchedRelease": None,
-                        "availableReleases": [],
-                        "inMatchedReleaseTracklist": False,
-                        "matchedReleaseTrackPos": int(raw_track) if raw_track.isdigit() else None,
-                        "isRemixAlbumTrack": False,
-                        "detachedFromAlbum": False,
-                        "detachReason": None,
-                        "musicalKey": raw_key or "—",
-                        "camelotKey": raw_key or "—",
-                        "bpm": raw_bpm,
-                        "replayGainDb": None,
-                        "cover": {
-                            "status": "existing" if has_cover else "missing",
-                            "source": "Eingebettet" if has_cover else "Keine",
-                            "resolution": "Eingebettet" if has_cover else "—",
-                            "sizeKb": 0,
-                            "embeddedBefore": has_cover,
-                            "fallbackGradient": "from-slate-800 to-slate-900",
-                        },
-                        "lyrics": {
-                            "status": "missing",
-                            "source": "Keine",
-                            "syncedLrc": "",
-                            "plainText": "",
-                        },
-                        "isLooseFile": not raw_album and not source_dir,
-                        "manualAssignment": "none",
-                        "manualReleaseId": None,
-                        "pendingReRunTagAndMove": False,
-                        "status": "pending",
-                        "taggedAt": None,
-                        "movedToPath": None,
-                        "skippedInMode2Reason": None,
-                    }
+                    _build_track_from_audio_file(
+                        full_path, rel_path, source_dir, fname, stat, probed, meta
+                    )
                 )
 
         if idx % 25 == 0 or idx == total_files:
@@ -3336,6 +3413,10 @@ _OS_JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini", ".picasa.ini"}
 _TARGET_ROOT_DIRS = {"lossless", "lossy", "_duplikate", "_review", "dj-remixes", "config"}
 
 
+def _protected_root_dirs() -> Set[str]:
+    return _TARGET_ROOT_DIRS | {NEW_MUSIC_DIR_NAME.lower(), "new musik", "new music"}
+
+
 def _clean_os_junk_in_dir(dir_path: Path) -> None:
     try:
         for child in list(dir_path.iterdir()):
@@ -3358,6 +3439,7 @@ def _clean_os_junk_in_dir(dir_path: Path) -> None:
 def remove_truly_empty_dirs(dirs_to_check: List[Path]) -> List[str]:
     removed: List[str] = []
     seen = set()
+    protected_roots = _protected_root_dirs()
     # Tiefste Ordner zuerst pruefen
     sorted_dirs = sorted(
         {d.resolve() for d in dirs_to_check},
@@ -3373,9 +3455,9 @@ def remove_truly_empty_dirs(dirs_to_check: List[Path]) -> List[str]:
             try:
                 if not cur.exists() or not cur.is_dir():
                     break
-                # Ziel-Wurzelordner selbst niemals entfernen
+                # Ziel- & Drop-Wurzelordner selbst niemals entfernen
                 rel_parts = cur.relative_to(MUSIC_DIR).parts
-                if len(rel_parts) == 1 and rel_parts[0].lower() in _TARGET_ROOT_DIRS:
+                if len(rel_parts) == 1 and rel_parts[0].lower() in protected_roots:
                     break
                 _clean_os_junk_in_dir(cur)
                 if not any(cur.iterdir()):
@@ -3413,13 +3495,14 @@ _ORPHAN_CLEANUP_EXTS = {
 def cleanup_residual_source_dirs(
     allowed_orphan_dirs: Optional[Set[str]] = None,
 ) -> Tuple[List[str], int, List[str]]:
-    """Entfernt leere Alt-Ordner ausserhalb der Zielwurzeln (Lossless/Lossy/_Review/_Duplikate/DJ-Remixes).
+    """Entfernt leere Alt-Ordner ausserhalb der Zielwurzeln (Lossless/Lossy/_Review/_Duplikate/DJ-Remixes/New Musik).
     Verwaiste Begleitdateien (.nfo/.jpg/.lrc/.log/.cue) werden AUSSCHLIESSLICH in Ordnern entfernt,
     aus denen Lydra nachweislich Audiodateien verschoben hat (allowed_orphan_dirs).
     Fremde Ordner (z. B. /music/Playlists, /music/Covers, /music/Notizen) bleiben vollstaendig geschuetzt!"""
     if not _path_exists_safe(MUSIC_DIR):
         return [], 0, []
     allowed_set: Set[str] = set(allowed_orphan_dirs or set())
+    protected_roots = _protected_root_dirs()
     removed_dirs: List[str] = []
     removed_files = 0
     kept_dirs: List[str] = []
@@ -3429,7 +3512,7 @@ def cleanup_residual_source_dirs(
         return [], 0, []
 
     for top in top_children:
-        if not top.is_dir() or top.name.lower() in _TARGET_ROOT_DIRS:
+        if not top.is_dir() or top.name.lower() in protected_roots:
             continue
         # Bottom-up walk inside this legacy source folder
         for root_str, _dirnames, _filenames in os.walk(str(top), topdown=False):
@@ -4212,11 +4295,743 @@ class ModeRetagAudioIdRequest(BaseModel):
     useAudioId: bool = True
 
 
+_INBOX_TEMP_EXTS = {
+    ".part",
+    ".tmp",
+    ".crdownload",
+    ".downloading",
+    ".!qb",
+    ".filepart",
+    ".partial",
+}
+_REMIX_KEYWORD_PY_RE = re.compile(
+    r"\b(remix|edit|bootleg|mashup|rework|flip|vip\s+mix)\b",
+    re.IGNORECASE,
+)
+_WINDOWS_RESERVED_PY = {
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+}
+_inbox_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _get_inbox_lock() -> asyncio.Lock:
+    global _inbox_lock, _inbox_lock_loop
+    loop = asyncio.get_running_loop()
+    if _inbox_lock is None or _inbox_lock_loop is not loop:
+        _inbox_lock = asyncio.Lock()
+        _inbox_lock_loop = loop
+    return _inbox_lock
+
+
+def _sanitize_path_segment_py(raw: str, fallback: str = "Unbekannt") -> str:
+    text = unicodedata.normalize("NFC", str(raw or ""))
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    if not text:
+        text = fallback
+    if text.lower() in _WINDOWS_RESERVED_PY:
+        text = f"_{text}"
+    if len(text) > 110:
+        text = text[:110].rstrip(" .")
+    return text or fallback
+
+
+def _classify_quality_py(codec: str, bitrate_kbps: int, cfg: Dict[str, Any]) -> str:
+    if str(codec or "").lower() in LOSSLESS_CODECS:
+        return "lossless"
+    min_br = int(cfg.get("minLossyBitrateKbps", 256) or 256)
+    if cfg.get("separateLowQualityLossy", True) and bitrate_kbps > 0 and bitrate_kbps < min_br:
+        return "lossy_low"
+    return "lossy_high"
+
+
+def _quality_rank_py(track: Dict[str, Any]) -> int:
+    codec = str(track.get("codec") or "").lower()
+    if codec in LOSSLESS_CODECS:
+        bit_depth = int(track.get("bitDepth") or 16)
+        sr = int(track.get("sampleRateHz") or 44100)
+        return 10000 + bit_depth * 100 + (sr // 1000)
+    return int(track.get("bitrateKbps") or 0)
+
+
+def _ensure_unique_target_rel(rel_path: str, used_rel_lower: Set[str]) -> str:
+    p = Path(rel_path)
+    parent = p.parent.as_posix()
+    stem = p.stem
+    suffix = p.suffix
+    candidate = rel_path
+    counter = 2
+    while candidate.lower() in used_rel_lower or (MUSIC_DIR / candidate).exists():
+        numbered = f"{stem} ({counter}){suffix}"
+        candidate = f"{parent}/{numbered}" if parent and parent != "." else numbered
+        counter += 1
+    used_rel_lower.add(candidate.lower())
+    return candidate
+
+
+def _apply_verified_candidate_to_track(track: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+    """Uebernimmt verifizierte Lookup-Metadaten auf einen neuen Inbox-Track (ausser bei DJ-Remix/Slowed)."""
+    threshold = float(cfg.get("confidenceThreshold", CONFIDENCE_THRESHOLD))
+    conf = float(track.get("acoustidConfidence") or 0.0)
+    cands = track.get("sourceCandidates") or []
+    if conf < threshold or not cands:
+        return
+    best = max(cands, key=lambda c: float(c.get("confidence") or 0.0))
+    if float(best.get("confidence") or 0.0) < threshold:
+        return
+
+    orig_tags = track.get("originalTags") or {}
+    orig_blob = " ".join(
+        str(x or "")
+        for x in (
+            track.get("artist"),
+            track.get("title"),
+            track.get("album"),
+            orig_tags.get("title"),
+            track.get("fileName"),
+            track.get("sourceDir"),
+        )
+    )
+    if _detect_speed_reverb_variants(orig_blob):
+        # Bei Slowed/Reverb/Sped-Up nur uebernehmen, wenn Kandidat exakt dieselbe Variante hat
+        cand_blob = f"{best.get('artist') or ''} {best.get('title') or ''} {best.get('album') or ''}"
+        if _is_speed_reverb_mismatch(orig_blob, cand_blob):
+            return
+
+    if best.get("artist"):
+        track["artist"] = str(best["artist"]).strip()
+    if best.get("albumArtist"):
+        track["albumArtist"] = str(best["albumArtist"]).strip()
+    elif best.get("artist"):
+        track["albumArtist"] = str(best["artist"]).strip()
+    if best.get("title"):
+        track["title"] = str(best["title"]).strip()
+    if best.get("album"):
+        track["album"] = str(best["album"]).strip()
+    if best.get("year"):
+        track["year"] = str(best["year"]).strip()[:4]
+    matched_rel = track.get("matchedRelease")
+    if isinstance(matched_rel, dict):
+        if matched_rel.get("title"):
+            track["album"] = str(matched_rel["title"]).strip()
+        if matched_rel.get("albumArtist"):
+            track["albumArtist"] = str(matched_rel["albumArtist"]).strip()
+        if matched_rel.get("year"):
+            track["year"] = str(matched_rel["year"]).strip()[:4]
+        if matched_rel.get("isCompilation"):
+            track["compilationFlag"] = True
+        tl = matched_rel.get("tracklist") or []
+        if tl and isinstance(tl[0], dict) and tl[0].get("position"):
+            pos = int(tl[0]["position"])
+            if pos > 0:
+                track["trackNumber"] = str(pos).zfill(2)
+                track["matchedReleaseTrackPos"] = pos
+
+
+def _plan_inbox_track_destination(
+    track: Dict[str, Any],
+    rel_under_inbox: str,
+    album_quality: str,
+    is_mixed_manual_review: bool,
+    existing_tracks: List[Dict[str, Any]],
+    used_rel_lower: Set[str],
+    cfg: Dict[str, Any],
+) -> Tuple[str, str, str]:
+    """Berechnet Klassifizierung und sicheren Zielpfad fuer eine Datei aus 'New Musik'."""
+    ext = str(track.get("extension") or Path(track.get("fileName") or "track.mp3").suffix or ".mp3").lower()
+    threshold = float(cfg.get("confidenceThreshold", CONFIDENCE_THRESHOLD))
+    conf = float(track.get("acoustidConfidence") or 0.0)
+    matched_rel = track.get("matchedRelease") if isinstance(track.get("matchedRelease"), dict) else None
+    orig_tags = track.get("originalTags") or {}
+    codec_quality = _classify_quality_py(
+        str(track.get("codec") or ""), int(track.get("bitrateKbps") or 0), cfg
+    )
+
+    track_blob = " ".join(
+        str(x or "")
+        for x in (
+            track.get("artist"),
+            track.get("title"),
+            track.get("album"),
+            orig_tags.get("artist"),
+            orig_tags.get("title"),
+            orig_tags.get("album"),
+            track.get("fileName"),
+            track.get("sourceDir"),
+        )
+    )
+    track_variants = _detect_speed_reverb_variants(track_blob)
+    is_slowed_reverb = bool(track_variants)
+    has_remix_kw = bool(_REMIX_KEYWORD_PY_RE.search(str(track.get("title") or orig_tags.get("title") or "")))
+    low_conf = conf < threshold
+    missing_mb = not track.get("mbRecordingId")
+
+    # Pruefen, ob das gematchte Release explizit dieselbe Slowed/Reverb-Variante traegt
+    rel_matches_variant = False
+    if matched_rel and not low_conf:
+        rel_title_blob = f"{matched_rel.get('title') or ''} {matched_rel.get('albumArtist') or ''}"
+        tl_titles = " ".join(
+            str(item.get("title") or "") if isinstance(item, dict) else str(item or "")
+            for item in (matched_rel.get("tracklist") or [])
+        )
+        if _detect_speed_reverb_variants(f"{rel_title_blob} {tl_titles}") == track_variants:
+            rel_matches_variant = True
+
+    # 1. Slowed/Reverb/Sped-Up/Nightcore/8D oder DJ-Remix -> geschuetzt nach DJ-Remixes/
+    if (is_slowed_reverb and not rel_matches_variant) or (has_remix_kw and (low_conf or missing_mb)):
+        safe_artist = _sanitize_path_segment_py(
+            str(orig_tags.get("artist") or track.get("artist") or "Unbekannter Kuenstler")
+        )
+        safe_title = _sanitize_path_segment_py(
+            str(orig_tags.get("title") or track.get("title") or Path(track.get("fileName") or "Track").stem)
+        )
+        dj_layout = str(cfg.get("djRemixLayout") or "root_folder")
+        if dj_layout == "split_by_quality":
+            q_root = "Lossless" if codec_quality == "lossless" else "Lossy"
+            raw_target = f"{q_root}/DJ-Remixes/{safe_artist}/{safe_title}{ext}"
+        else:
+            raw_target = f"DJ-Remixes/{safe_artist}/{safe_title}{ext}"
+        return (
+            "dj_remix",
+            _ensure_unique_target_rel(raw_target, used_rel_lower),
+            "Slowed-/Reverb-/Remix-Edit erkannt — Originaltitel geschuetzt & einsortiert.",
+        )
+
+    # 2. Duplikat-Pruefung gegen bestehende Bibliothek (strikt varianten-isoliert, nie loeschen!)
+    mb_rec_id = track.get("mbRecordingId")
+    norm_artist = _norm_cmp(str(track.get("artist") or ""))
+    norm_title = _norm_cmp(str(track.get("title") or ""))
+    dur = int(track.get("durationSec") or 0)
+    new_rank = _quality_rank_py(track)
+    for ex in existing_tracks:
+        if not isinstance(ex, dict) or ex.get("id") == track.get("id"):
+            continue
+        ex_path = str(ex.get("sourceRelativePath") or "")
+        if ex_path.lower().startswith(("_duplikate/", "_review/", "dj-remixes/")):
+            continue
+        ex_blob = " ".join(
+            str(x or "")
+            for x in (
+                ex.get("artist"),
+                ex.get("title"),
+                ex.get("album"),
+                ex.get("fileName"),
+                ex.get("sourceDir"),
+            )
+        )
+        if _detect_speed_reverb_variants(ex_blob) != track_variants:
+            continue
+        same_mb = bool(mb_rec_id and ex.get("mbRecordingId") == mb_rec_id)
+        ex_dur = int(ex.get("durationSec") or 0)
+        same_meta = (
+            bool(norm_artist and norm_title)
+            and _norm_cmp(str(ex.get("artist") or "")) == norm_artist
+            and _norm_cmp(str(ex.get("title") or "")) == norm_title
+            and (dur == 0 or ex_dur == 0 or abs(dur - ex_dur) <= 2)
+        )
+        if (same_mb or same_meta) and _quality_rank_py(ex) >= new_rank:
+            safe_artist = _sanitize_path_segment_py(str(track.get("albumArtist") or track.get("artist") or "Unbekannt"))
+            safe_title = _sanitize_path_segment_py(str(track.get("title") or Path(track.get("fileName") or "Track").stem))
+            raw_dup = f"_Duplikate/{safe_artist}/{safe_title}{ext}"
+            return (
+                "duplicate",
+                _ensure_unique_target_rel(raw_dup, used_rel_lower),
+                "Bereits in gleicher oder hoeherer Qualitaet in der Bibliothek vorhanden.",
+            )
+
+    # 3. Unsichere Treffer oder gemischtes Album bei manual_review -> _Review/
+    if is_mixed_manual_review or not matched_rel or low_conf:
+        review_bucket = "Lossless" if codec_quality == "lossless" else "Lossy"
+        clean_parts = [
+            _sanitize_path_segment_py(part)
+            for part in rel_under_inbox.replace("\\", "/").split("/")
+            if part and part not in (".", "..")
+        ]
+        if not clean_parts:
+            clean_parts = [_sanitize_path_segment_py(Path(track.get("fileName") or "Track").stem) + ext]
+        elif not clean_parts[-1].lower().endswith(ext):
+            clean_parts[-1] = _sanitize_path_segment_py(Path(clean_parts[-1]).stem) + ext
+        raw_rev = f"_Review/{review_bucket}/{'/'.join(clean_parts)}"
+        reason = (
+            "Gemischtes Lossless/Lossy-Album — zur manuellen Pruefung abgelegt."
+            if is_mixed_manual_review
+            else "Kein sicherer Release-Treffer — in _Review abgelegt."
+        )
+        return ("review", _ensure_unique_target_rel(raw_rev, used_rel_lower), reason)
+
+    # 4. Verifizierter Album-Track -> Lossless/ oder Lossy/ (bzw. Lossy/Low-Quality/)
+    if album_quality == "lossless":
+        root_dir = "Lossless"
+    elif album_quality == "lossy_low":
+        root_dir = "Lossy/Low-Quality"
+    else:
+        root_dir = "Lossy"
+
+    is_comp = bool(track.get("compilationFlag")) or bool(matched_rel.get("isCompilation")) or (
+        _norm_cmp(str(track.get("albumArtist") or "")) == "various artists"
+    )
+    artist_folder = (
+        "Various Artists"
+        if is_comp
+        else _sanitize_path_segment_py(str(track.get("albumArtist") or track.get("artist") or "Unbekannter Kuenstler"))
+    )
+    raw_album = str(track.get("album") or "").strip()
+    raw_year = str(track.get("year") or "").strip()[:4]
+    if raw_album:
+        safe_album = _sanitize_path_segment_py(raw_album)
+        album_folder = f"{raw_year} - {safe_album}" if raw_year.isdigit() and len(raw_year) == 4 else safe_album
+    else:
+        album_folder = "Singles & Lose Tracks"
+
+    safe_title = _sanitize_path_segment_py(str(track.get("title") or Path(track.get("fileName") or "Track").stem))
+    raw_tn = str(track.get("trackNumber") or "").strip()
+    tn_prefix = f"{raw_tn.zfill(2)} - " if raw_tn.isdigit() else ""
+    if is_comp:
+        safe_trk_artist = _sanitize_path_segment_py(str(track.get("artist") or "Unbekannt"))
+        file_part = f"{tn_prefix}{safe_trk_artist} - {safe_title}{ext}"
+    else:
+        file_part = f"{tn_prefix}{safe_title}{ext}"
+
+    raw_target = f"{root_dir}/{artist_folder}/{album_folder}/{file_part}"
+    return (
+        "album_track",
+        _ensure_unique_target_rel(raw_target, used_rel_lower),
+        "Automatisch erkannt, getaggt und einsortiert.",
+    )
+
+
+def _build_inbox_status_payload() -> Dict[str, Any]:
+    inbox_dir = get_new_music_dir()
+    return {
+        "enabled": bool(inbox_runtime_state.get("enabled", NEW_MUSIC_AUTO_IMPORT)),
+        "folderName": NEW_MUSIC_DIR_NAME,
+        "folderPath": str(inbox_dir),
+        "exists": _path_exists_safe(inbox_dir),
+        "watching": bool(inbox_runtime_state.get("watching", False)),
+        "processing": bool(inbox_runtime_state.get("processing", False)),
+        "pendingCount": int(inbox_runtime_state.get("pendingCount") or 0),
+        "pollIntervalSec": NEW_MUSIC_POLL_INTERVAL,
+        "lastCheckIso": inbox_runtime_state.get("lastCheckIso"),
+        "lastImportIso": inbox_runtime_state.get("lastImportIso"),
+        "totalImportedCount": int(inbox_runtime_state.get("totalImportedCount") or 0),
+        "recentImports": list(inbox_runtime_state.get("recentImports") or []),
+        "lastError": inbox_runtime_state.get("lastError"),
+    }
+
+
+def _collect_ready_inbox_files(
+    inbox_dir: Path, force_settle: bool = False
+) -> Tuple[List[Tuple[Path, str, str, os.stat_result]], List[Tuple[Path, str, str]], int]:
+    """Findet fertig kopierte Audio-Dateien (+ Begleitdateien) im Drop-Ordner 'New Musik'."""
+    now = time.time()
+    ready_audio: List[Tuple[Path, str, str, os.stat_result]] = []
+    companions: List[Tuple[Path, str, str]] = []
+    settling_count = 0
+    seen_now: Set[str] = set()
+
+    if not _path_exists_safe(inbox_dir):
+        _inbox_seen_files.clear()
+        return ready_audio, companions, 0
+
+    for root, dirnames, filenames in os.walk(inbox_dir):
+        dirnames[:] = [d for d in sorted(dirnames) if not d.startswith(".") and d not in IGNORED_DIR_NAMES]
+        root_path = Path(root)
+        for fname in sorted(filenames):
+            if fname.startswith(".") or fname.lower() in _OS_JUNK_NAMES:
+                continue
+            full_path = root_path / fname
+            ext = full_path.suffix.lower()
+            if ext in _INBOX_TEMP_EXTS or ext in VIDEO_EXTS:
+                continue
+            try:
+                stat = full_path.stat()
+                rel_from_music = full_path.relative_to(MUSIC_DIR).as_posix()
+                rel_under_inbox = full_path.relative_to(inbox_dir).as_posix()
+            except (OSError, ValueError):
+                continue
+
+            if ext in COMPANION_EXTS:
+                companions.append((full_path, rel_from_music, rel_under_inbox))
+                continue
+            if ext not in AUDIO_EXTS:
+                continue
+
+            seen_now.add(rel_from_music)
+            if force_settle:
+                ready_audio.append((full_path, rel_from_music, rel_under_inbox, stat))
+                continue
+
+            prev = _inbox_seen_files.get(rel_from_music)
+            age_sec = max(0.0, now - stat.st_mtime)
+            if prev is None:
+                _inbox_seen_files[rel_from_music] = (stat.st_size, stat.st_mtime_ns, now)
+                # Bereits aeltere Dateien (z. B. vor Container-Start abgelegt) sofort zulassen
+                if age_sec >= max(NEW_MUSIC_SETTLE_SECONDS * 2, 8):
+                    ready_audio.append((full_path, rel_from_music, rel_under_inbox, stat))
+                else:
+                    settling_count += 1
+            else:
+                prev_size, prev_mtime_ns, first_seen = prev
+                if prev_size == stat.st_size and prev_mtime_ns == stat.st_mtime_ns and (
+                    (now - first_seen) >= NEW_MUSIC_SETTLE_SECONDS or age_sec >= NEW_MUSIC_SETTLE_SECONDS
+                ):
+                    ready_audio.append((full_path, rel_from_music, rel_under_inbox, stat))
+                else:
+                    _inbox_seen_files[rel_from_music] = (stat.st_size, stat.st_mtime_ns, now)
+                    settling_count += 1
+
+    # Veraltete Eintraege aus _inbox_seen_files aufraeumen
+    for stale_key in list(_inbox_seen_files.keys()):
+        if stale_key not in seen_now:
+            _inbox_seen_files.pop(stale_key, None)
+
+    return ready_audio, companions, settling_count
+
+
+async def process_new_music_inbox(
+    force_settle: bool = False,
+    req_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Scannt, erkennt, taggt und sortiert alle neuen Dateien aus /music/New Musik vollautomatisch."""
+    lock = _get_inbox_lock()
+    if lock.locked():
+        return {"processed": 0, "skipped": True, "reason": "Inbox-Import laeuft bereits.", "inbox": _build_inbox_status_payload()}
+    if _is_job_running():
+        return {"processed": 0, "skipped": True, "reason": "Haupt-Pipeline laeuft gerade.", "inbox": _build_inbox_status_payload()}
+
+    async with lock:
+        inbox_dir = ensure_new_music_dir()
+        inbox_runtime_state["lastCheckIso"] = datetime.now(timezone.utc).isoformat()
+        ready_audio, inbox_companions, settling_count = await asyncio.to_thread(
+            _collect_ready_inbox_files, inbox_dir, force_settle
+        )
+        inbox_runtime_state["pendingCount"] = len(ready_audio) + settling_count
+        if not ready_audio:
+            return {"processed": 0, "settling": settling_count, "inbox": _build_inbox_status_payload()}
+
+        cfg = {**build_server_config(), **(req_cfg or {})}
+        inbox_runtime_state["processing"] = True
+        inbox_runtime_state["lastError"] = None
+        imported_records: List[Dict[str, Any]] = []
+        moved_tracks: List[Dict[str, Any]] = []
+        touched_dirs: List[Path] = []
+        cover_cache: Dict[str, Optional[Tuple[bytes, str]]] = {}
+
+        try:
+            print(
+                f"[Lydra] New Musik Drop-Ordner: {len(ready_audio)} neue Datei(en) erkannt — starte Auto-Scan & Sortierung.",
+                flush=True,
+            )
+            state = await asyncio.to_thread(load_persisted_state) or {
+                "tracks": [],
+                "companions": [],
+                "leftovers": [],
+                "mode1Completed": False,
+                "mode2Completed": False,
+                "mode3Completed": False,
+            }
+            existing_tracks: List[Dict[str, Any]] = list(state.get("tracks") or [])
+            used_rel_lower: Set[str] = {
+                str(t.get("sourceRelativePath") or "").lower()
+                for t in existing_tracks
+                if isinstance(t, dict) and t.get("sourceRelativePath")
+            }
+
+            # Schritt 1: Inspect + Live-Lookup fuer jede neue Datei
+            prepared: List[Tuple[Path, str, str, Dict[str, Any]]] = []
+            for full_path, rel_from_music, rel_under_inbox, stat in ready_audio:
+                probed, meta = await asyncio.to_thread(inspect_audio_fast, full_path)
+                if probed.get("kind") != "audio":
+                    continue
+                parent_rel = Path(rel_from_music).parent.as_posix()
+                source_dir = "" if parent_rel == "." else parent_rel
+                track = _build_track_from_audio_file(
+                    full_path, rel_from_music, source_dir, full_path.name, stat, probed, meta
+                )
+                updated_track, _hit, _err = await lookup_track_metadata(track, cfg)
+                _apply_verified_candidate_to_track(updated_track, cfg)
+                prepared.append((full_path, rel_from_music, rel_under_inbox, updated_track))
+
+            if not prepared:
+                inbox_runtime_state["pendingCount"] = settling_count
+                return {"processed": 0, "settling": settling_count, "inbox": _build_inbox_status_payload()}
+
+            # Schritt 2: Album-Qualitaet fuer Unterordner innerhalb von New Musik konsistent bestimmen
+            by_inbox_subdir: Dict[str, List[str]] = {}
+            for _fp, _rfm, rel_under_inbox, trk in prepared:
+                sub = Path(rel_under_inbox).parent.as_posix()
+                q = _classify_quality_py(str(trk.get("codec") or ""), int(trk.get("bitrateKbps") or 0), cfg)
+                if sub and sub != ".":
+                    by_inbox_subdir.setdefault(sub, []).append(q)
+
+            subdir_quality: Dict[str, Tuple[str, bool]] = {}
+            for sub, qs in by_inbox_subdir.items():
+                has_ll = "lossless" in qs
+                has_lh = "lossy_high" in qs
+                has_lo = "lossy_low" in qs
+                is_mixed = has_ll and (has_lh or has_lo)
+                if is_mixed and cfg.get("mixedAlbumStrategy") == "manual_review":
+                    subdir_quality[sub] = ("lossy_high", True)
+                elif has_lo:
+                    subdir_quality[sub] = ("lossy_low", False)
+                elif has_lh:
+                    subdir_quality[sub] = ("lossy_high", False)
+                else:
+                    subdir_quality[sub] = ("lossless", False)
+
+            # Schritt 3: Taggen + Atomares Verschieben + Rollback-Journal
+            journal = load_journal()
+            journal_entries = list(journal.get("entries") or [])
+            dest_dir_by_inbox_subdir: Dict[str, Path] = {}
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            for full_path, rel_from_music, rel_under_inbox, trk in prepared:
+                if not full_path.exists():
+                    continue
+                sub = Path(rel_under_inbox).parent.as_posix()
+                if sub and sub != "." and sub in subdir_quality:
+                    alb_q, mixed_review = subdir_quality[sub]
+                else:
+                    alb_q = _classify_quality_py(str(trk.get("codec") or ""), int(trk.get("bitrateKbps") or 0), cfg)
+                    mixed_review = False
+
+                cls, target_rel, reason = _plan_inbox_track_destination(
+                    trk,
+                    rel_under_inbox,
+                    alb_q,
+                    mixed_review,
+                    existing_tracks + moved_tracks,
+                    used_rel_lower,
+                    cfg,
+                )
+
+                # Tagging bei album_track und dj_remix (mit Original-Tag-Snapshot im Rollback-Journal)
+                if cls in ("album_track", "dj_remix"):
+                    orig_snapshot = dict(trk.get("originalTags") or {})
+                    tag_res = await asyncio.to_thread(
+                        write_tags_to_audio_file,
+                        full_path,
+                        trk,
+                        cfg,
+                        cls == "dj_remix",
+                        cover_cache,
+                    )
+                    if tag_res.get("tagged"):
+                        trk["taggedAt"] = now_iso
+                        journal_entries.append(
+                            {
+                                "id": f"inbox-tag-{trk['id']}-{int(time.time())}",
+                                "kind": "tag_track",
+                                "trackId": trk["id"],
+                                "fromPath": rel_from_music,
+                                "toPath": rel_from_music,
+                                "originalTagsSnapshot": orig_snapshot,
+                                "status": "done",
+                                "timestampIso": now_iso,
+                            }
+                        )
+
+                dst_path = safe_resolve_under_music(target_rel)
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                src_lrc = full_path.with_suffix(".lrc")
+                touched_dirs.append(full_path.parent)
+                await asyncio.to_thread(_atomic_move_file, full_path, dst_path)
+
+                # Generierte oder vorhandene .lrc-Sidecar direkt mitverschieben
+                if src_lrc.exists() and src_lrc.is_file():
+                    dst_lrc = dst_path.with_suffix(".lrc")
+                    if not dst_lrc.exists():
+                        try:
+                            await asyncio.to_thread(_atomic_move_file, src_lrc, dst_lrc)
+                        except OSError:
+                            pass
+
+                journal_entries.append(
+                    {
+                        "id": f"inbox-move-{trk['id']}-{int(time.time())}",
+                        "kind": "move_track",
+                        "trackId": trk["id"],
+                        "fromPath": rel_from_music,
+                        "toPath": target_rel,
+                        "status": "done",
+                        "timestampIso": now_iso,
+                    }
+                )
+
+                if sub and sub != "." and cls == "album_track" and sub not in dest_dir_by_inbox_subdir:
+                    dest_dir_by_inbox_subdir[sub] = dst_path.parent
+
+                # Track-Objekt auf neuen Zielpfad aktualisieren
+                new_id = f"trk-{hashlib.sha1(target_rel.encode('utf-8')).hexdigest()[:12]}"
+                trk["id"] = new_id
+                trk["sourceRelativePath"] = target_rel
+                trk["movedToPath"] = target_rel
+                trk["fileName"] = dst_path.name
+                new_parent = Path(target_rel).parent.as_posix()
+                trk["sourceDir"] = "" if new_parent == "." else new_parent
+                trk["status"] = "moved"
+                if cls == "dj_remix":
+                    trk["detachReason"] = reason
+                moved_tracks.append(trk)
+                _inbox_seen_files.pop(rel_from_music, None)
+
+                imported_records.append(
+                    {
+                        "fileName": dst_path.name,
+                        "artist": trk.get("artist") or "",
+                        "title": trk.get("title") or dst_path.stem,
+                        "classification": cls,
+                        "targetPath": target_rel,
+                        "reason": reason,
+                        "timestampIso": now_iso,
+                    }
+                )
+                print(
+                    f"[Lydra] New Musik -> [{cls}] {rel_under_inbox} => {target_rel}",
+                    flush=True,
+                )
+
+            # Begleitdateien aus abgelegten Album-Unterordnern mitnehmen
+            if cfg.get("moveCompanionFiles", True) and dest_dir_by_inbox_subdir:
+                for comp_path, comp_rel_music, comp_rel_inbox in inbox_companions:
+                    if not comp_path.exists():
+                        continue
+                    sub = Path(comp_rel_inbox).parent.as_posix()
+                    dst_folder = dest_dir_by_inbox_subdir.get(sub)
+                    if dst_folder is None:
+                        continue
+                    dst_comp = dst_folder / _sanitize_path_segment_py(comp_path.stem, "file")
+                    dst_comp = dst_comp.with_suffix(comp_path.suffix.lower())
+                    if not dst_comp.exists():
+                        try:
+                            touched_dirs.append(comp_path.parent)
+                            await asyncio.to_thread(_atomic_move_file, comp_path, dst_comp)
+                            journal_entries.append(
+                                {
+                                    "id": f"inbox-comp-{int(time.time())}-{len(journal_entries)}",
+                                    "kind": "move_companion",
+                                    "fromPath": comp_rel_music,
+                                    "toPath": dst_comp.relative_to(MUSIC_DIR).as_posix(),
+                                    "status": "done",
+                                    "timestampIso": now_iso,
+                                }
+                            )
+                        except OSError:
+                            pass
+
+            # Leere Unterordner innerhalb von New Musik entfernen (New Musik selbst bleibt immer geschuetzt!)
+            if touched_dirs:
+                await asyncio.to_thread(remove_truly_empty_dirs, touched_dirs)
+
+            # Rollback-Journal & State aktualisieren
+            if moved_tracks:
+                journal["entries"] = journal_entries
+                journal["runId"] = journal.get("runId") or f"inbox-{int(time.time())}"
+                journal["mode"] = journal.get("mode") if journal.get("mode") != "idle" else "move"
+                journal["state"] = "completed"
+                journal["lastFsyncIso"] = now_iso
+                save_journal(journal)
+
+                by_rel = {
+                    str(t.get("sourceRelativePath") or "").lower(): idx
+                    for idx, t in enumerate(existing_tracks)
+                    if isinstance(t, dict)
+                }
+                for mt in moved_tracks:
+                    key = str(mt.get("sourceRelativePath") or "").lower()
+                    if key in by_rel:
+                        existing_tracks[by_rel[key]] = mt
+                    else:
+                        existing_tracks.append(mt)
+                        by_rel[key] = len(existing_tracks) - 1
+                state["tracks"] = existing_tracks
+                state["mode1Completed"] = True
+                await asyncio.to_thread(save_persisted_state, state)
+
+                inbox_runtime_state["totalImportedCount"] = (
+                    int(inbox_runtime_state.get("totalImportedCount") or 0) + len(imported_records)
+                )
+                inbox_runtime_state["lastImportIso"] = now_iso
+                recent = list(reversed(imported_records)) + list(inbox_runtime_state.get("recentImports") or [])
+                inbox_runtime_state["recentImports"] = recent[:25]
+
+            inbox_runtime_state["pendingCount"] = settling_count
+            return {
+                "processed": len(imported_records),
+                "settling": settling_count,
+                "imported": imported_records,
+                "inbox": _build_inbox_status_payload(),
+            }
+        except Exception as exc:
+            inbox_runtime_state["lastError"] = str(exc)
+            print(f"[Lydra] Fehler im New Musik Auto-Import: {exc}", flush=True)
+            return {"processed": len(imported_records), "error": str(exc), "inbox": _build_inbox_status_payload()}
+        finally:
+            inbox_runtime_state["processing"] = False
+
+
+async def _inbox_watcher_loop() -> None:
+    """Ueberwacht /music/New Musik im Hintergrund und sortiert neue Dateien vollautomatisch ein."""
+    inbox_runtime_state["watching"] = True
+    try:
+        # Kurz warten bis Server vollstaendig hochgefahren ist
+        await asyncio.sleep(3.0)
+        while True:
+            try:
+                if inbox_runtime_state.get("enabled", True) and _path_exists_safe(MUSIC_DIR):
+                    ensure_new_music_dir()
+                    if not _is_job_running():
+                        await process_new_music_inbox(force_settle=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                inbox_runtime_state["lastError"] = str(exc)
+                print(f"[Lydra] Inbox-Watcher Hinweis: {exc}", flush=True)
+            await asyncio.sleep(NEW_MUSIC_POLL_INTERVAL)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        inbox_runtime_state["watching"] = False
+
+
+class InboxToggleRequest(BaseModel):
+    enabled: bool
+
+
+class InboxProcessRequest(BaseModel):
+    forceSettle: bool = True
+    config: Optional[Dict[str, Any]] = None
+
+
+@app.get("/api/inbox/status")
+async def api_inbox_status() -> Dict[str, Any]:
+    ensure_new_music_dir()
+    return _build_inbox_status_payload()
+
+
+@app.post("/api/inbox/toggle")
+async def api_inbox_toggle(req: InboxToggleRequest) -> Dict[str, Any]:
+    inbox_runtime_state["enabled"] = bool(req.enabled)
+    if req.enabled:
+        ensure_new_music_dir()
+    return _build_inbox_status_payload()
+
+
+@app.post("/api/inbox/process")
+async def api_inbox_process(req: Optional[InboxProcessRequest] = None) -> Dict[str, Any]:
+    force_settle = req.forceSettle if req is not None else True
+    req_cfg = req.config if req is not None else None
+    return await process_new_music_inbox(force_settle=force_settle, req_cfg=req_cfg)
+
+
 @app.get("/api/health")
 async def api_health() -> Dict[str, Any]:
     journal = load_journal()
     return {
         "status": "ok",
+        "version": "1.4.0",
         "music_dir": str(MUSIC_DIR),
         "music_dir_exists": _path_exists_safe(MUSIC_DIR),
         "essentia_available": ESSENTIA_AVAILABLE,
@@ -4228,6 +5043,7 @@ async def api_health() -> Dict[str, Any]:
         "wav_embed_media": WAV_EMBED_MEDIA,
         "auto_analyze_on_start": AUTO_ANALYZE_ON_START,
         "journal_state": journal.get("state", "idle"),
+        "inbox": _build_inbox_status_payload(),
         "config": build_server_config(),
     }
 
@@ -4363,6 +5179,7 @@ async def api_get_state() -> Dict[str, Any]:
         "journal": compact_journal,
         "cache": read_cache_stats(),
         "queue": asdict(queue_state),
+        "inbox": _build_inbox_status_payload(),
         "config": build_server_config(),
         "mode1Completed": bool(state.get("mode1Completed")),
         "mode2Completed": bool(state.get("mode2Completed"))

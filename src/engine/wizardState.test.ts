@@ -183,3 +183,41 @@ test('theme presets include Hi-Fi Gold & Studio Light and derive readable contra
   assert.equal(derived.sky400, '#EAB338');
   assert.equal(derived.onAccent, '#090B10');
 });
+
+test('changelog popup triggers on unseen or older versions and stays hidden after marking seen', async () => {
+  const { APP_VERSION, CHANGELOG_RELEASES, shouldShowChangelogPopup } = await import('./changelog');
+  assert.ok(CHANGELOG_RELEASES.length >= 2);
+  assert.equal(CHANGELOG_RELEASES[0].version, APP_VERSION);
+  assert.ok(CHANGELOG_RELEASES[0].items.length >= 3);
+  assert.equal(shouldShowChangelogPopup(null), true);
+  assert.equal(shouldShowChangelogPopup('1.3.0'), true);
+  assert.equal(shouldShowChangelogPopup(APP_VERSION), false);
+
+  const { normalizeBackendInbox } = await import('./apiClient');
+  const norm = normalizeBackendInbox({
+    enabled: true,
+    folderName: 'New Musik',
+    folderPath: '/music/New Musik',
+    exists: true,
+    watching: true,
+    processing: false,
+    pendingCount: 0,
+    pollIntervalSec: 10,
+    totalImportedCount: 2,
+    recentImports: [
+      {
+        fileName: '08 - Get Lucky.flac',
+        artist: 'Daft Punk',
+        title: 'Get Lucky',
+        classification: 'album_track',
+        targetPath: 'Lossless/Daft Punk/2013 - Random Access Memories/08 - Get Lucky.flac',
+        timestampIso: '2026-12-01T12:00:00Z',
+      },
+    ],
+  });
+  assert.ok(norm);
+  assert.equal(norm.folderName, 'New Musik');
+  assert.equal(norm.totalImportedCount, 2);
+  assert.equal(norm.recentImports.length, 1);
+  assert.equal(norm.recentImports[0].classification, 'album_track');
+});
