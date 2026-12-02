@@ -24,6 +24,7 @@ import {
   NextModeAction,
 } from '../engine/classifierAndPlanner';
 import { formatCodecLabel } from '../engine/codecAndSanitizer';
+import { formatEta } from '../engine/eta';
 import {
   AnalysisReport,
   AudioTrack,
@@ -106,17 +107,6 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
   return `${bytes} B`;
-}
-
-function formatEta(seconds: number): string {
-  if (!seconds || seconds <= 0) return '0 s';
-  if (seconds < 60) return `${seconds} s`;
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  if (mins < 60) return secs > 0 ? `${mins} Min. ${secs} s` : `${mins} Min.`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0 ? `${hours} Std. ${remMins} Min.` : `${hours} Std.`;
 }
 
 function formatShortCodec(codec: string, extension: string): string {
@@ -641,8 +631,10 @@ export function LibraryView({
               </div>
               <div className="text-xs text-slate-400 font-mono tabular-nums">
                 {queue.processedCount} / {queue.totalCount} Tracks
-                {queue.status !== 'completed' && queue.etaSeconds > 0
-                  ? ` · ca. ${formatEta(queue.etaSeconds)}`
+                {queue.status === 'running'
+                  ? queue.etaSeconds > 0
+                    ? ` · ca. ${formatEta(queue.etaSeconds)}`
+                    : ' · Zeit wird berechnet …'
                   : ''}
                 {queue.errorCount > 0 ? ` · ${queue.errorCount} Hinweise` : ''}
               </div>

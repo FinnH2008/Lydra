@@ -1093,6 +1093,20 @@ class LydraBackendTestCase(unittest.TestCase):
         self.assertEqual(rev_after2["manualAssignment"], "album_track")
         self.assertTrue(rev_after2["pendingReRunTagAndMove"])
 
+    # 15. Measured Smoothed ETA Tracker
+    def test_eta_tracker_measures_real_throughput_and_clamps_outliers(self) -> None:
+        tracker = lydra_app._EtaTracker(alpha=0.25)
+        self.assertEqual(tracker.estimate(100), 0)
+        # 5 tracks taking ~4.0s each -> 100 remaining should estimate ~400s (not hardcoded 100s)
+        for rem in (104, 103, 102, 101, 100):
+            eta = tracker.record_duration(4.0, rem)
+        self.assertGreaterEqual(eta, 380)
+        self.assertLessEqual(eta, 420)
+        # Single 60s network timeout outlier must be clamped so ETA doesn't explode to 6000s
+        eta_after_spike = tracker.record_duration(60.0, 99)
+        self.assertLess(eta_after_spike, 1200)
+        self.assertEqual(tracker.estimate(0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

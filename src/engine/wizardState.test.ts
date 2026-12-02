@@ -221,3 +221,20 @@ test('changelog popup triggers on unseen or older versions and stays hidden afte
   assert.equal(norm.recentImports.length, 1);
   assert.equal(norm.recentImports[0].classification, 'album_track');
 });
+
+test('EtaTracker estimates realistic throughput and formatEta shows calm German labels', async () => {
+  const { EtaTracker, formatEta } = await import('./eta');
+  const tracker = new EtaTracker(0.25);
+  assert.equal(tracker.estimate(50), 0);
+  let eta = 0;
+  for (const rem of [54, 53, 52, 51, 50]) {
+    eta = tracker.recordDurationSec(3.5, rem);
+  }
+  assert.ok(eta >= 165 && eta <= 185, `Expected ~175s, got ${eta}s`);
+  assert.equal(formatEta(0, true), 'berechne …');
+  assert.equal(formatEta(0, false), '0 s');
+  assert.equal(formatEta(42, true), '42 s');
+  assert.equal(formatEta(135, true), '2 Min. 15 s');
+  assert.equal(formatEta(745, true), '12 Min.');
+  assert.equal(formatEta(5100, true), '1 Std. 25 Min.');
+});

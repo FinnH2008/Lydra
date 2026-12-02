@@ -38,6 +38,7 @@ import {
   runLiveLookupForTrack,
   scanLocalFileList,
 } from './engine/localFolderScanner';
+import { EtaTracker } from './engine/eta';
 import {
   AppViewMode,
   createDemoLibrarySample,
@@ -691,12 +692,13 @@ export default function App() {
         totalCount: snapshotTracks.length,
         errorCount: 0,
         cacheHitCount: 0,
-        etaSeconds: Math.max(1, snapshotTracks.length - startAtIndex),
+        etaSeconds: 0,
         currentTrackLabel: '',
         checkpointIndex: startAtIndex,
         errors: [],
       });
 
+      const etaTracker = new EtaTracker(0.22);
       let mbCount = 0;
       let coverCount = 0;
       let lyricsCount = 0;
@@ -709,11 +711,11 @@ export default function App() {
           await new Promise((r) => setTimeout(r, 120));
         }
 
+        const stepStart = etaTracker.markStepStart();
         const track = snapshotTracks[i];
         setQueue((prev) => ({
           ...prev,
           currentTrackLabel: `${track.artist} — ${track.title}`,
-          etaSeconds: Math.max(1, snapshotTracks.length - i),
         }));
 
         const lookup = await runLiveLookupForTrack(track, {
@@ -740,12 +742,13 @@ export default function App() {
           )
         );
 
+        const nextEta = etaTracker.recordStep(stepStart, snapshotTracks.length - (i + 1));
         setQueue((prev) => ({
           ...prev,
           processedCount: i + 1,
           cacheHitCount: prev.cacheHitCount + (lookup.cacheHit ? 1 : 0),
           errorCount: prev.errorCount + (lookup.recoverableError ? 1 : 0),
-          etaSeconds: Math.max(0, snapshotTracks.length - (i + 1)),
+          etaSeconds: nextEta,
           checkpointIndex: i + 1,
           errors: lookup.recoverableError
             ? [
@@ -833,6 +836,7 @@ export default function App() {
 
       abortRunRef.current = false;
       pauseRef.current = false;
+      const etaTracker = new EtaTracker(0.25);
       setQueue({
         activeMode: 'retry_failed',
         status: 'running',
@@ -840,7 +844,7 @@ export default function App() {
         totalCount: targets.length,
         errorCount: 0,
         cacheHitCount: 0,
-        etaSeconds: targets.length,
+        etaSeconds: 0,
         currentTrackLabel: '',
         checkpointIndex: 0,
         errors: [],
@@ -852,11 +856,11 @@ export default function App() {
           if (abortRunRef.current) return;
           await new Promise((r) => setTimeout(r, 120));
         }
+        const stepStart = etaTracker.markStepStart();
         const track = targets[i];
         setQueue((prev) => ({
           ...prev,
           currentTrackLabel: `${track.artist} — ${track.title}`,
-          etaSeconds: Math.max(1, targets.length - i),
         }));
 
         const lookup = await runLiveLookupForTrack(track, {
@@ -878,12 +882,13 @@ export default function App() {
           )
         );
 
+        const nextEta = etaTracker.recordStep(stepStart, targets.length - (i + 1));
         setQueue((prev) => ({
           ...prev,
           processedCount: i + 1,
           cacheHitCount: prev.cacheHitCount + (lookup.cacheHit ? 1 : 0),
           errorCount: prev.errorCount + (lookup.recoverableError ? 1 : 0),
-          etaSeconds: Math.max(0, targets.length - (i + 1)),
+          etaSeconds: nextEta,
           checkpointIndex: i + 1,
           errors: lookup.recoverableError
             ? [
@@ -1028,6 +1033,7 @@ export default function App() {
 
       abortRunRef.current = false;
       pauseRef.current = false;
+      const etaTracker = new EtaTracker(0.25);
       setQueue({
         activeMode: 'rescan_review',
         status: 'running',
@@ -1035,7 +1041,7 @@ export default function App() {
         totalCount: targets.length,
         errorCount: 0,
         cacheHitCount: 0,
-        etaSeconds: targets.length,
+        etaSeconds: 0,
         currentTrackLabel: '',
         checkpointIndex: 0,
         errors: [],
@@ -1047,11 +1053,11 @@ export default function App() {
           if (abortRunRef.current) return;
           await new Promise((r) => setTimeout(r, 120));
         }
+        const stepStart = etaTracker.markStepStart();
         const track = targets[i];
         setQueue((prev) => ({
           ...prev,
           currentTrackLabel: `Review-Scan: ${track.artist} — ${track.title}`,
-          etaSeconds: Math.max(1, targets.length - i),
         }));
 
         const lookup = await runLiveLookupForTrack(track, {
@@ -1073,12 +1079,13 @@ export default function App() {
           )
         );
 
+        const nextEta = etaTracker.recordStep(stepStart, targets.length - (i + 1));
         setQueue((prev) => ({
           ...prev,
           processedCount: i + 1,
           cacheHitCount: prev.cacheHitCount + (lookup.cacheHit ? 1 : 0),
           errorCount: prev.errorCount + (lookup.recoverableError ? 1 : 0),
-          etaSeconds: Math.max(0, targets.length - (i + 1)),
+          etaSeconds: nextEta,
           checkpointIndex: i + 1,
           errors: lookup.recoverableError
             ? [

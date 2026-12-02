@@ -33,6 +33,7 @@ import {
   NextModeAction,
 } from '../engine/classifierAndPlanner';
 import { formatCodecLabel } from '../engine/codecAndSanitizer';
+import { formatEta } from '../engine/eta';
 import {
   computeWizardProgress,
   getStepTransitionDirection,
@@ -161,17 +162,6 @@ const TIEBREAKER_LABELS: Record<DuplicateTiebreakerReason, string> = {
   larger_file_size: 'Empfehlung: Größere Datei',
   older_mtime: 'Empfehlung: Ältere Originaldatei',
 };
-
-function formatEta(seconds: number): string {
-  if (!seconds || seconds <= 0) return '0 s';
-  if (seconds < 60) return `${seconds} s`;
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  if (mins < 60) return secs > 0 ? `${mins} Min. ${secs} s` : `${mins} Min.`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0 ? `${hours} Std. ${remMins} Min.` : `${hours} Std.`;
-}
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '—';
@@ -1040,7 +1030,7 @@ export function CompactWizardView({
                             <span>
                               {queue.processedCount} / {queue.totalCount} Tracks
                             </span>
-                            <span>ETA: {formatEta(queue.etaSeconds)}</span>
+                            <span>ETA: {formatEta(queue.etaSeconds, queue.status === 'running')}</span>
                             <span>Cache-Treffer: {queue.cacheHitCount}</span>
                           </div>
                         )}
@@ -2092,7 +2082,7 @@ export function CompactWizardView({
                           />
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-                          <span>ETA: {formatEta(queue.etaSeconds)}</span>
+                          <span>ETA: {formatEta(queue.etaSeconds, queue.status === 'running')}</span>
                           <button
                             type="button"
                             onClick={queue.status === 'paused' ? onResumeQueue : onPauseQueue}
@@ -2340,7 +2330,7 @@ export function CompactWizardView({
                           />
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-                          <span>ETA: {formatEta(queue.etaSeconds)}</span>
+                          <span>ETA: {formatEta(queue.etaSeconds, queue.status === 'running')}</span>
                           <button
                             type="button"
                             onClick={queue.status === 'paused' ? onResumeQueue : onPauseQueue}

@@ -3872,10 +3872,77 @@ def ensure_state_loaded(
     return state
 
 
+class _EtaTracker:
+    """Pause-bereinigter, geglaetteter ETA-Rechner auf Basis real gemessener Durchsatzzeiten."""
+
+    def __init__(self, alpha: float = 0.22) -> None:
+        self._alpha = alpha
+        self._completed = 0
+        self._active_elapsed = 0.0
+        self._ewma_sec: Optional[float] = None
+        self._last_mark: Optional[float] = None
+
+    def mark_step_start(self) -> float:
+        now = time.monotonic()
+        self._last_mark = now
+        return now
+
+    def record_step(self, started_at: float, remaining: int, items: int = 1) -> int:
+        dt = max(0.001, time.monotonic() - started_at)
+        return self.record_duration(dt, remaining, items)
+
+    def record_progress(self, done: int, total: int) -> int:
+        now = time.monotonic()
+        if self._last_mark is None:
+            self._last_mark = now
+            return 0
+        delta_items = max(0, done - self._completed)
+        if delta_items <= 0:
+            return self.estimate(max(0, total - done))
+        dt = max(0.001, now - self._last_mark)
+        self._last_mark = now
+        return self.record_duration(dt, max(0, total - done), delta_items)
+
+    def record_duration(self, dt: float, remaining: int, items: int = 1) -> int:
+        if items <= 0:
+            return self.estimate(remaining)
+        safe_dt = max(0.001, float(dt))
+        per_item = safe_dt / items
+        self._completed += items
+        self._active_elapsed += safe_dt
+        if self._ewma_sec is None:
+            self._ewma_sec = per_item
+        else:
+            capped = min(per_item, max(self._ewma_sec * 3.0, 15.0))
+            self._ewma_sec = self._alpha * capped + (1.0 - self._alpha) * self._ewma_sec
+        return self.estimate(remaining)
+
+    def estimate(self, remaining: int) -> int:
+        if remaining <= 0 or self._completed <= 0 or self._ewma_sec is None:
+            return 0
+        overall_avg = self._active_elapsed / self._completed
+        rate = overall_avg if self._completed < 3 else (0.65 * self._ewma_sec + 0.35 * overall_avg)
+        raw_eta = remaining * rate
+        if raw_eta < 1.0:
+            return 1
+        return int(round(raw_eta))
+
+
+_scan_eta_tracker = _EtaTracker(alpha=0.15)
+
+
 def _update_scan_progress(scanned: int, total: int, label: str) -> None:
+    global _scan_eta_tracker
+    if scanned <= 1:
+        _scan_eta_tracker = _EtaTracker(alpha=0.15)
+        _scan_eta_tracker.mark_step_start()
     queue_state.processedCount = scanned
     queue_state.totalCount = total
     queue_state.currentTrackLabel = label
+    if total > 0 and scanned > 0:
+        queue_state.etaSeconds = _scan_eta_tracker.record_progress(scanned, total)
+    else:
+        queue_state.etaSeconds = 0
 
 
 async def _run_analyze_job(
@@ -3927,24 +3994,26 @@ async def _run_analyze_job(
             totalCount=len(tracks),
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=max(0, len(tracks) - start_index),
+            etaSeconds=0,
             currentTrackLabel="",
             checkpointIndex=start_index,
             errors=[],
         )
 
         print(f"[Lydra] Modus 1 (Read-Only Analyse) gestartet fuer {len(tracks)} Tracks (ab #{start_index}).", flush=True)
+        eta_tracker = _EtaTracker(alpha=0.22)
 
         for idx in range(start_index, len(tracks)):
             await pause_event.wait()
+            step_start = eta_tracker.mark_step_start()
             track = tracks[idx]
             queue_state.currentTrackLabel = f"{track.get('artist', '')} — {track.get('title', '')}"
-            queue_state.etaSeconds = max(1, len(tracks) - idx)
 
             updated_track, hit, err_msg = await lookup_track_metadata(track, cfg)
             tracks[idx] = updated_track
             queue_state.processedCount = idx + 1
             queue_state.checkpointIndex = idx + 1
+            queue_state.etaSeconds = eta_tracker.record_step(step_start, len(tracks) - (idx + 1))
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -4032,7 +4101,7 @@ async def _run_retry_failed_job(
             totalCount=total_targets,
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=total_targets,
+            etaSeconds=0,
             currentTrackLabel="",
             checkpointIndex=0,
             errors=[],
@@ -4045,12 +4114,13 @@ async def _run_retry_failed_job(
             f"[Lydra] Nachpruefung (MusicBrainz-Retry) gestartet fuer {total_targets} Tracks.",
             flush=True,
         )
+        eta_tracker = _EtaTracker(alpha=0.25)
 
         for step_idx, track_idx in enumerate(target_indices):
             await pause_event.wait()
+            step_start = eta_tracker.mark_step_start()
             track = tracks[track_idx]
             queue_state.currentTrackLabel = f"{track.get('artist', '')} — {track.get('title', '')}"
-            queue_state.etaSeconds = max(1, total_targets - step_idx)
 
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True
@@ -4058,6 +4128,7 @@ async def _run_retry_failed_job(
             tracks[track_idx] = updated_track
             queue_state.processedCount = step_idx + 1
             queue_state.checkpointIndex = step_idx + 1
+            queue_state.etaSeconds = eta_tracker.record_step(step_start, total_targets - (step_idx + 1))
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -5572,7 +5643,7 @@ async def _run_retag_audio_id_job(
             totalCount=total_targets,
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=total_targets * 2,
+            etaSeconds=0,
             currentTrackLabel="",
             checkpointIndex=0,
             errors=[],
@@ -5585,12 +5656,13 @@ async def _run_retag_audio_id_job(
             f"[Lydra] Audio-ID Nach-Taggen gestartet (Scope={scope}, Tracks={total_targets}, AcoustID={bool(ACOUSTID_API_KEY)}, ShazamIO={SHAZAMIO_AVAILABLE}).",
             flush=True,
         )
+        eta_tracker = _EtaTracker(alpha=0.25)
 
         for step_idx, track_idx in enumerate(target_indices):
             await pause_event.wait()
+            step_start = eta_tracker.mark_step_start()
             track = tracks[track_idx]
             queue_state.currentTrackLabel = f"Musik-ID: {track.get('artist', '')} — {track.get('title', track.get('fileName', ''))}"
-            queue_state.etaSeconds = max(1, (total_targets - step_idx) * 2)
 
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True, use_audio_id=use_audio_id
@@ -5598,6 +5670,7 @@ async def _run_retag_audio_id_job(
             tracks[track_idx] = updated_track
             queue_state.processedCount = step_idx + 1
             queue_state.checkpointIndex = step_idx + 1
+            queue_state.etaSeconds = eta_tracker.record_step(step_start, total_targets - (step_idx + 1))
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -5830,7 +5903,7 @@ async def _run_rescan_review_job(
             totalCount=total_targets,
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=max(1, total_targets) if total_targets > 0 else 0,
+            etaSeconds=0,
             currentTrackLabel="",
             checkpointIndex=0,
             errors=[],
@@ -5843,17 +5916,18 @@ async def _run_rescan_review_job(
             f"[Lydra] Schneller Review-Rescan gestartet ({total_targets} Review-Tracks, Audio-ID={use_audio_id}, Gesamte Bibliothek={len(tracks)} uebersprungen).",
             flush=True,
         )
+        eta_tracker = _EtaTracker(alpha=0.25)
 
         rescued_count = 0
         for step_idx, track_idx in enumerate(target_indices):
             await pause_event.wait()
+            step_start = eta_tracker.mark_step_start()
             track = tracks[track_idx]
             if reread_tags:
                 track = await asyncio.to_thread(_refresh_track_tags_from_disk, track)
             queue_state.currentTrackLabel = (
                 f"Review-Scan: {track.get('artist', '')} — {track.get('title', track.get('fileName', ''))}"
             )
-            queue_state.etaSeconds = max(1, total_targets - step_idx)
 
             updated_track, hit, err_msg = await lookup_track_metadata(
                 track, cfg, force_refresh=True, use_audio_id=use_audio_id
@@ -5866,6 +5940,7 @@ async def _run_rescan_review_job(
                 rescued_count += 1
             queue_state.processedCount = step_idx + 1
             queue_state.checkpointIndex = step_idx + 1
+            queue_state.etaSeconds = eta_tracker.record_step(step_start, total_targets - (step_idx + 1))
             if hit:
                 queue_state.cacheHitCount += 1
             if err_msg:
@@ -5999,19 +6074,21 @@ async def _run_tag_job(
             totalCount=total,
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=max(1, total // 5) if total > 0 else 0,
+            etaSeconds=0,
             currentTrackLabel="Schreibe Write-Ahead-Journal (rollback.json) …",
             checkpointIndex=0,
             errors=[],
         )
         print(f"[Lydra] Modus 2 (Taggen) gestartet fuer {total} Tracks.", flush=True)
+        eta_tracker = _EtaTracker(alpha=0.18)
+        eta_tracker.mark_step_start()
 
         def _on_tag_progress(done: int, tot: int, label: str, ok: bool) -> None:
             queue_state.processedCount = done
             queue_state.totalCount = tot
             queue_state.checkpointIndex = done
             queue_state.currentTrackLabel = label
-            queue_state.etaSeconds = max(0, (tot - done) // 5)
+            queue_state.etaSeconds = eta_tracker.record_progress(done, tot)
             if not ok:
                 queue_state.errorCount += 1
                 queue_state.errors.append(
@@ -6135,19 +6212,21 @@ async def _run_move_job(
             totalCount=total,
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=max(1, total // 40) if total > 0 else 0,
+            etaSeconds=0,
             currentTrackLabel="Schreibe Write-Ahead-Journal (rollback.json) …",
             checkpointIndex=0,
             errors=[],
         )
         print(f"[Lydra] Modus 3 (Atomares Verschieben) gestartet fuer {total} Dateien.", flush=True)
+        eta_tracker = _EtaTracker(alpha=0.15)
+        eta_tracker.mark_step_start()
 
         def _on_move_progress(done: int, tot: int, label: str, ok: bool) -> None:
             queue_state.processedCount = done
             queue_state.totalCount = tot
             queue_state.checkpointIndex = done
             queue_state.currentTrackLabel = label
-            queue_state.etaSeconds = max(0, (tot - done) // 40)
+            queue_state.etaSeconds = eta_tracker.record_progress(done, tot)
             if not ok:
                 queue_state.errorCount += 1
                 queue_state.errors.append(
@@ -6245,16 +6324,18 @@ async def _run_rerun_job(
             totalCount=total,
             errorCount=0,
             cacheHitCount=0,
-            etaSeconds=max(1, total // 5) if total > 0 else 0,
+            etaSeconds=0,
             currentTrackLabel="Schreibe neue Tags (Re-Run Modus 2 + 3) …",
             checkpointIndex=0,
             errors=[],
         )
+        eta_tracker = _EtaTracker(alpha=0.2)
+        eta_tracker.mark_step_start()
 
         def _on_tag_p(done: int, _tot: int, label: str, ok: bool) -> None:
             queue_state.processedCount = done
             queue_state.currentTrackLabel = f"Tagge: {label}"
-            queue_state.etaSeconds = max(0, (total - done) // 5)
+            queue_state.etaSeconds = eta_tracker.record_progress(done, total)
             if not ok:
                 queue_state.errorCount += 1
 
@@ -6262,10 +6343,13 @@ async def _run_rerun_job(
             _execute_tag_entries, merged_tracks, cfg, "rerun", _on_tag_p
         )
 
+        move_eta = _EtaTracker(alpha=0.2)
+        move_eta.mark_step_start()
+
         def _on_move_p(done: int, _tot: int, label: str, ok: bool) -> None:
             queue_state.processedCount = len(merged_tracks) + done
             queue_state.currentTrackLabel = f"Verschiebe: {label}"
-            queue_state.etaSeconds = max(0, (total - queue_state.processedCount) // 20)
+            queue_state.etaSeconds = move_eta.record_progress(done, len(moves))
             if not ok:
                 queue_state.errorCount += 1
 
